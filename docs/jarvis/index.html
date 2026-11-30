@@ -15,6 +15,13 @@ var chrome='intent://'+T+'#Intent;scheme=https;package=com.android.chrome;S.brow
 document.getElementById('chrome').href=chrome;
 var ua=navigator.userAgent;
 var realChrome=/Android/i.test(ua)&&/Chrome\/[\d.]+ Mobile Safari\/[\d.]+$/.test(ua)&&!/; wv\)|SamsungBrowser|KAKAOTALK|NAVER|Whale|EdgA|OPR/i.test(ua);
-if(realChrome||!/Android/i.test(ua)){location.replace('https://'+T);}
+var ios=/iPhone|iPad|iPod/i.test(ua);
+if(ios){
+  document.getElementById('chrome').textContent='사파리로 열기';
+  document.getElementById('chrome').href='kakaotalk://web/openExternal?url='+encodeURIComponent('https://'+T);
+  if(/KAKAOTALK/i.test(ua)){location.href='kakaotalk://web/openExternal?url='+encodeURIComponent('https://'+T);}
+  else{location.replace('https://'+T);}
+}
+else if(realChrome||!/Android/i.test(ua)){location.replace('https://'+T);}
 else{location.href=chrome;}
 </script></body></html>
