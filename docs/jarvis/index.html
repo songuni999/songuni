@@ -1,0 +1,18 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>자비스</title><meta name="robots" content="noindex,nofollow">
+<style>body{background:#06101f;color:#dff4ff;font-family:sans-serif;text-align:center;padding:22vh 20px 0;margin:0}
+a{display:block;max-width:320px;margin:14px auto;padding:16px;border-radius:14px;text-decoration:none;font-weight:bold;font-size:17px}
+.c{background:#39c6ff;color:#06101f}.n{border:1px solid #39c6ff;color:#9fe3ff}p{color:#8fb3c9;font-size:14px;line-height:1.6}</style></head>
+<body><h2>자비스 열기</h2>
+<p>앱 설치는 <b>크롬</b>에서만 돼요.<br>크롬이 자동으로 안 열리면 아래 버튼을 눌러 주세요.</p>
+<a class="c" id="chrome" href="#">크롬으로 열기</a>
+<a class="n" href="https://jarvis-door.score-worker.workers.dev/">여기서 그냥 열기</a>
+<script>
+var T='jarvis-door.score-worker.workers.dev/';
+var chrome='intent://'+T+'#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url='+encodeURIComponent('https://'+T)+';end';
+document.getElementById('chrome').href=chrome;
+var ua=navigator.userAgent;
+var realChrome=/Android/i.test(ua)&&/Chrome\/[\d.]+ Mobile Safari\/[\d.]+$/.test(ua)&&!/; wv\)|SamsungBrowser|KAKAOTALK|NAVER|Whale|EdgA|OPR/i.test(ua);
+if(realChrome||!/Android/i.test(ua)){location.replace('https://'+T);}
+else{location.href=chrome;}
+</script></body></html>
