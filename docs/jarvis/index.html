@@ -8,7 +8,9 @@ a{display:block;max-width:320px;margin:14px auto;padding:16px;border-radius:14px
 <a class="c" id="chrome" href="#">크롬으로 열기</a>
 <a class="n" href="https://jarvis-door.score-worker.workers.dev/">여기서 그냥 열기</a>
 <script>
-var T='jarvis-door.score-worker.workers.dev/';
+var h=location.hash;
+var T='jarvis-door.score-worker.workers.dev/'+(h.length>1?'pair'+h:'');
+document.querySelector('a.n').href='https://'+T;
 var chrome='intent://'+T+'#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url='+encodeURIComponent('https://'+T)+';end';
 document.getElementById('chrome').href=chrome;
 var ua=navigator.userAgent;
