@@ -76,7 +76,12 @@ let toastBox;
 export function toast(msg, opt = {}) {
   toastBox ||= document.getElementById('toasts');
   if (!toastBox) return;
-  const t = h('div', { class: 'toast' + (opt.type ? ' ' + opt.type : '') }, h('span', null, msg));
+  const t = h('div', { class: 'toast' + (opt.type ? ' ' + opt.type : '') + (opt.detail ? ' has-detail' : '') }, h('span', null, msg));
+  // 진단 한 줄(작은 글씨) + 자세히 복사: 대표가 캡처하거나 붙여 보낼 수 있게
+  if (opt.detail) {
+    const cp = h('button', { class: 'toast-copy', onclick: async () => { cp.textContent = (await copyText(opt.detail)) ? '복사됨' : '복사 안 됨 — 캡처해 주세요'; } }, '자세히 복사');
+    t.append(h('div', { class: 'toast-detail' }, h('span', null, opt.detail), cp));
+  }
   if (opt.action) {
     t.append(h('button', { class: 'toast-act', onclick: () => { opt.action.fn(); t.remove(); } }, opt.action.label));
   } else if (opt.undoHint) {
@@ -87,6 +92,21 @@ export function toast(msg, opt = {}) {
   while ((loose = toastBox.querySelectorAll('.toast:not(.sticky)')).length > 3) loose[0].remove();
   setTimeout(() => t.classList.add('out'), opt.ms || 2600);
   setTimeout(() => t.remove(), (opt.ms || 2600) + 400);
+}
+
+// 글 복사(앱 속 브라우저는 clipboard API가 막혀 있을 때가 있어 옛 방식도 쓴다)
+export async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) { /* 아래로 */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.append(ta);
+    ta.select(); ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (e) { return false; }
 }
 
 // 오래 걸리는 일 동안 계속 떠 있는 진행 알림(돌아가는 동그라미 + 바뀌는 문구)

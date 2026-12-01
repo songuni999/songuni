@@ -22,6 +22,100 @@ const IS_KAKAO = /KAKAOTALK/i.test(UA);
 const lowMem = () => IS_IOS || /Android|Mobile/i.test(UA);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ── Mediabunny(WebCodecs): <video> 없이 파일 상자를 직접 읽고 그림·소리를 푼다 ──
+// 카톡 같은 iOS 앱 속 브라우저(WKWebView)는 사용자 손길 없이 만든 <video>를 아예 안 열 때가 있어서,
+// 가져오기·멈춘 화면·내보내기는 이 길을 먼저 쓴다.
+let mbP = null;
+export function loadMB() {
+  mbP ||= import('../vendor/mediabunny.min.mjs').catch((e) => { mbP = null; throw e; });
+  return mbP;
+}
+const HAS_VD = () => typeof VideoDecoder !== 'undefined';
+const HAS_AD = () => typeof AudioDecoder !== 'undefined';
+const shortErr = (e) => String((e && (e.message || e.name)) || e || '').replace(/\s+/g, ' ').slice(0, 70);
+async function mbInput(blob) {
+  const mb = await loadMB();
+  return { mb, input: new mb.Input({ source: new mb.BlobSource(blob), formats: mb.ALL_FORMATS }) };
+}
+function fitSize(w, h, max) {
+  if (!w || !h) return null;
+  const s = Math.min(1, max / Math.max(w, h));
+  return { w: Math.max(2, Math.round(w * s)), h: Math.max(2, Math.round(h * s)) };
+}
+// 시간 제한 있는 기다림: 시간이 지나면 fallback 값을 돌려준다
+const within = (p, ms, fallback) => Promise.race([p, sleep(ms).then(() => fallback)]);
+
+// ── 진단: 다음에 또 못 열면 원인을 바로 알 수 있게 오류 안내 밑에 한 줄로 붙인다 ──
+export function browserTag() {
+  let b;
+  if (IS_KAKAO) b = '카톡';
+  else if (/NAVER\(inapp|NAVER/.test(UA)) b = '네이버앱';
+  else if (/Instagram/.test(UA)) b = '인스타';
+  else if (/FBAN|FBAV/.test(UA)) b = '페북';
+  else if (/Whale/.test(UA)) b = '웨일';
+  else if (/CriOS/.test(UA)) b = '크롬(iOS)';
+  else if (/EdgiOS|Edg\//.test(UA)) b = '엣지';
+  else if (/FxiOS|Firefox\//.test(UA)) b = '파이어폭스';
+  else if (/SamsungBrowser/.test(UA)) b = '삼성';
+  else if (IS_IOS && /Version\/[\d.]+.*Safari/.test(UA)) b = '사파리';
+  else if (IS_IOS) b = 'iOS 앱 속 브라우저';
+  else if (/Chrome\//.test(UA)) b = '크롬';
+  else if (/Safari\//.test(UA)) b = '사파리';
+  else b = '기타';
+  const v = UA.match(/OS (\d+)[_.](\d+)/);
+  return IS_IOS && v ? `${b} iOS${v[1]}.${v[2]}` : b;
+}
+function newDiag(file) {
+  return { br: browserTag(), vd: HAS_VD(), ad: HAS_AD(), mb: '', el: '', codec: '', size: file.size || 0, type: file.type || '' };
+}
+export function diagText(d) {
+  if (!d) return '';
+  return [d.br, `VideoDecoder ${d.vd ? '있음' : '없음'}`, `AudioDecoder ${d.ad ? '있음' : '없음'}`,
+    d.codec ? `코덱 ${d.codec}` : '코덱 ?', `mb ${d.mb || '안 씀'}`, d.el ? `영상태그 ${d.el}` : '',
+    fmtBytes(d.size), d.type || '형식표시 없음'].filter(Boolean).join(' · ');
+}
+const elState = (el) => `ns${el.networkState} rs${el.readyState} err${el.error ? el.error.code : '-'}`;
+
+// ── 손길로 풀어 둔 영상·소리 요소 모음 ──
+// WKWebView는 요소마다 사용자 손길(터치·클릭) 안에서 load()/play()를 한 번 불러야 열어 준다.
+// 화면을 누를 때마다 빈 요소 몇 개를 풀어 두었다가 가져오기·미리보기에 돌려 쓴다.
+const elPool = { video: [], audio: [] };
+function freshEl(kind) {
+  const el = document.createElement(kind === 'audio' ? 'audio' : 'video');
+  el.muted = true; el.defaultMuted = true; el.playsInline = true;
+  el.setAttribute('muted', ''); el.setAttribute('playsinline', ''); el.setAttribute('webkit-playsinline', '');
+  return el;
+}
+export function takeEl(kind) {
+  const k = kind === 'audio' ? 'audio' : 'video';
+  const el = elPool[k].pop() || freshEl(k);
+  el.muted = true;
+  return el;
+}
+export function giveEl(el) {
+  if (!el) return;
+  try { el.pause(); el.removeAttribute('src'); el.load(); } catch (e) { /* */ }
+  try { el.remove(); } catch (e) { /* */ }
+  if (!el.__unlocked || el.__ac) return; // 손길로 풀린 것만 다시 쓴다(소리 장치에 묶인 것은 제외)
+  const k = el.tagName === 'AUDIO' ? 'audio' : 'video';
+  if (elPool[k].length < 3) elPool[k].push(el);
+}
+const gestureHooks = new Set();
+export function onUserGesture(fn) { gestureHooks.add(fn); }
+function primeOnGesture() {
+  for (const k of ['video', 'audio']) {
+    while (elPool[k].length < (k === 'video' ? 2 : 1)) elPool[k].push(freshEl(k));
+    for (const el of elPool[k]) {
+      if (el.__unlocked) continue;
+      try { el.load(); el.__unlocked = true; } catch (e) { /* */ }
+    }
+  }
+  for (const fn of gestureHooks) { try { fn(); } catch (e) { /* */ } }
+}
+if (typeof document !== 'undefined') {
+  for (const ev of ['touchend', 'pointerup', 'click', 'keydown']) document.addEventListener(ev, primeOnGesture, { capture: true, passive: true });
+}
+
 // ── mp4/mov(ISO 상자) 읽기: 상자 머리(8~16바이트)만 골라 읽어 메모리를 거의 안 쓴다 ──
 const ISO_TOP = new Set(['ftyp', 'moov', 'mdat', 'free', 'wide', 'skip', 'pnot', 'uuid', 'meta', 'junk', 'pdin', 'moof', 'mfra', 'styp', 'sidx', 'prfl']);
 const str4 = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
@@ -229,19 +323,17 @@ function hiddenHolder() {
 }
 
 // 영상·소리 요소를 열어 길이(메타데이터)를 받는다. 실패하면 r에 'error'|'timeout'
-async function openMediaEl(blob, kind) {
-  const el = document.createElement(kind === 'audio' ? 'audio' : 'video');
-  el.muted = true; el.defaultMuted = true; el.playsInline = true;
-  el.setAttribute('muted', ''); el.setAttribute('playsinline', ''); el.setAttribute('webkit-playsinline', '');
+async function openMediaEl(blob, kind, quick = false) {
+  const el = takeEl(kind);
   el.preload = 'metadata';
   hiddenHolder().append(el);
   const url = URL.createObjectURL(blob);
-  const w = waitAny(el, ['loadedmetadata'], lowMem() ? 20000 : 15000);
+  const w = waitAny(el, ['loadedmetadata'], quick ? 8000 : lowMem() ? 20000 : 15000);
   el.src = url;
   try { el.load(); } catch (e) { /* */ }
   let r = el.readyState >= 1 ? 'loadedmetadata' : await w;
   if (r === 'timeout') { // 깨워 보고 한 번 더 기다린다
-    const w2 = waitAny(el, ['loadedmetadata'], 10000);
+    const w2 = waitAny(el, ['loadedmetadata'], quick ? 5000 : 10000);
     await kick(el);
     r = el.readyState >= 1 ? 'loadedmetadata' : await w2;
   }
@@ -249,13 +341,12 @@ async function openMediaEl(blob, kind) {
 }
 function closeMediaEl(o) {
   if (!o) return;
-  try { o.el.pause(); o.el.removeAttribute('src'); o.el.load(); } catch (e) { /* */ }
-  try { o.el.remove(); } catch (e) { /* */ }
+  giveEl(o.el);
   try { URL.revokeObjectURL(o.url); } catch (e) { /* */ }
 }
 
-// 못 여는 영상 → 이유를 알려 주는 한국어 안내
-function cantOpen(probe, why) {
+// 못 여는 영상 → 이유를 알려 주는 한국어 안내(+진단 한 줄)
+function cantOpen(probe, why, diag) {
   const codecs = probe?.codecs || [];
   let msg;
   if (codecs.some((c) => HEVC.includes(c))) msg = '이 영상 형식(HEVC)을 이 브라우저가 못 열어요. 아이폰 설정 > 카메라 > 포맷 > 높은 호환성으로 찍거나 사파리에서 열어 보세요.';
@@ -265,41 +356,130 @@ function cantOpen(probe, why) {
   if (IS_KAKAO) msg += ' 카톡 안에서 열었다면 오른쪽 아래 ⋯ > 다른 브라우저로 열기를 눌러 보세요.';
   const e = new Error(msg);
   e.friendly = true;
+  e.why = why;
+  if (diag) e.diag = diagText(diag);
+  return e;
+}
+function withDiag(e, diag) {
+  if (e && typeof e === 'object' && !e.diag && diag) e.diag = diagText(diag);
   return e;
 }
 
-async function analyze(file, kind, known = 0, opt = {}) {
-  const prog = opt.onProgress || (() => {});
-  const rec = { kind, duration: 0, width: 0, height: 0, hasAudio: false, thumbs: [], peaks: null, peakRate: PEAK_RATE };
-  if (kind === 'image') {
-    const bmp = await createImageBitmap(file);
-    rec.width = bmp.width; rec.height = bmp.height; rec.duration = 3;
-    const th = 160, tw = Math.max(1, Math.round(th * bmp.width / bmp.height));
-    const c = document.createElement('canvas'); c.width = Math.min(tw, 400); c.height = th;
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-    rec.thumbs = [await canvasToBlob(c)];
-    bmp.close?.();
-    return rec;
+// 파일 상자 정보(길이·크기·회전·소리 트랙)를 Mediabunny로 읽는다. 실패하면 null(+diag.mb에 이유)
+async function mbMeta(file, kind, diag) {
+  let input = null;
+  try {
+    const r = await mbInput(file);
+    input = r.input;
+    const vt = kind === 'video' ? await input.getPrimaryVideoTrack() : null;
+    const at = await input.getPrimaryAudioTrack();
+    if (!vt && !at) throw new Error('트랙 없음');
+    const meta = { input, vt, at, duration: await input.computeDuration(), width: 0, height: 0, rotation: 0, vDec: false, aDec: false };
+    if (vt) {
+      meta.codec = await vt.getCodec();
+      meta.width = await vt.getDisplayWidth();
+      meta.height = await vt.getDisplayHeight();
+      meta.rotation = await vt.getRotation();
+      meta.vDec = HAS_VD() && await vt.canDecode();
+    }
+    if (at) meta.aDec = await at.canDecode(); // PCM은 AudioDecoder 없이도 된다
+    diag.mb = `ok ${meta.codec || (at ? 'audio' : '')} ${meta.width}x${meta.height} r${meta.rotation} ${meta.duration.toFixed(1)}s v${meta.vDec ? 'O' : 'X'} a${at ? (meta.aDec ? 'O' : 'X') : '-'}`;
+    if (!diag.codec && meta.codec) diag.codec = meta.codec;
+    return meta;
+  } catch (e) {
+    diag.mb = '오류 ' + shortErr(e);
+    try { input?.dispose(); } catch (er) { /* */ }
+    return null;
   }
-  const ext = opt.ext || '';
-  const iso = ['mp4', 'mov', 'm4a'].includes(ext) || /mp4|quicktime|m4a/.test(file.type || '');
-  let probe = null;
-  if (iso) { try { probe = await probeIso(file); } catch (e) { probe = null; } }
-  if (kind === 'video' && probe && !probe.video && probe.audio) kind = rec.kind = 'audio'; // 그림 없는 mov/mp4
+}
 
-  prog({ stage: 'open' });
+// 파일 상자 읽기가 어떤 이유로 멈춰 버려도 가져오기가 영영 안 끝나는 일은 없게 시간 제한을 둔다
+async function mbMetaT(file, kind, diag) {
+  let late = false;
+  const p = mbMeta(file, kind, diag).then((m) => { if (late && m) { try { m.input.dispose(); } catch (e) { /* */ } } return m; });
+  const r = await within(p, lowMem() ? 25000 : 20000, 'timeout');
+  if (r === 'timeout') { late = true; diag.mb = '시간초과'; return null; }
+  return r;
+}
+
+// 썸네일: VideoDecoder로 띄엄띄엄 푼다. 실패하거나 오래 걸리면 있는 만큼만(없어도 가져오기는 성공)
+async function mbThumbs(meta, rec, prog, diag) {
+  try {
+    const mb = await loadMB();
+    const low = lowMem();
+    const n = Math.max(1, Math.min(low ? 12 : 40, Math.ceil(rec.duration / 1)));
+    const th = 72, tw = Math.max(1, Math.round(th * rec.width / rec.height));
+    const sink = new mb.CanvasSink(meta.vt, { width: tw, height: th, fit: 'fill', poolSize: 1 });
+    const c = document.createElement('canvas'); c.width = tw; c.height = th;
+    const x = c.getContext('2d');
+    const ts = [];
+    for (let i = 0; i < n; i++) ts.push(Math.max(0, Math.min(rec.duration - 0.05, (i + 0.5) * rec.duration / n)));
+    const iter = sink.canvasesAtTimestamps(ts);
+    const deadline = performance.now() + (low ? 20000 : 40000);
+    let i = 0;
+    try {
+      while (i < n && performance.now() < deadline) {
+        const r = await within(iter.next().catch((e) => { diag.mb += ' 썸네일오류 ' + shortErr(e); return null; }), 8000, null);
+        if (!r || r.done) break;
+        i++;
+        if (!r.value) continue;
+        x.drawImage(r.value.canvas, 0, 0, tw, th);
+        const b = await canvasToBlob(c);
+        if (b) rec.thumbs.push(b);
+        prog({ stage: 'thumbs', i, n });
+      }
+    } finally { iter.return?.().catch?.(() => {}); }
+  } catch (e) { diag.mb += ' 썸네일오류 ' + shortErr(e); console.warn('썸네일 건너뜀', e); }
+}
+
+// 소리 파형: 조각씩 풀어 봉우리만 모은다(파일을 통째로 메모리에 안 올린다)
+async function mbPeaks(at, dur) {
+  const mb = await loadMB();
+  const sink = new mb.AudioBufferSink(at);
+  const n = Math.max(1, Math.ceil(dur * PEAK_RATE));
+  const out = new Float32Array(n);
+  let any = false;
+  for await (const { buffer, timestamp } of sink.buffers()) {
+    const sr = buffer.sampleRate, len = buffer.length;
+    const step = Math.max(1, Math.floor(sr / PEAK_RATE / 200));
+    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+      const d = buffer.getChannelData(ch);
+      for (let j = 0; j < len; j += step) {
+        const k = Math.floor((timestamp + j / sr) * PEAK_RATE);
+        if (k < 0 || k >= n) continue;
+        const v = Math.abs(d[j]);
+        if (v > out[k]) out[k] = v;
+      }
+    }
+    any = true;
+  }
+  return any ? out : null;
+}
+
+// 재생용 Blob: mov 꼬리표(video/quicktime)를 못 트는 브라우저면 'video/mp4'로 바꿔 단다(내용은 그대로, 복사 없음)
+function playableBlob(file, iso) {
+  if (!iso || !file.type || file.type === 'video/mp4' || !/^video\//.test(file.type)) return file;
+  try { if (document.createElement('video').canPlayType(file.type)) return file; } catch (e) { /* */ }
+  return file.slice(0, file.size, 'video/mp4');
+}
+
+// 영상 요소로 열어 길이·크기·썸네일을 얻는다(예전 방식). 실패하면 throw(e.why = 'timeout'|'error')
+async function analyzeEl(file, rec, known, probe, prog, diag, iso, quick) {
+  let kind = rec.kind;
   // 1차: 받은 그대로. 2차(mov·mp4만): 'video/mp4'로 꼬리표를 바꿔 다시(브라우저가 quicktime 꼬리표를 싫어할 때)
   const tries = [file];
-  if (kind === 'video' && iso && file.type !== 'video/mp4') tries.push(file.slice(0, file.size, 'video/mp4'));
+  if (kind === 'video' && iso && file.type !== 'video/mp4' && !quick) tries.push(file.slice(0, file.size, 'video/mp4'));
   let o = null, why = 'error';
   for (const b of tries) {
-    o = await openMediaEl(b, kind);
+    o = await openMediaEl(b, kind, quick);
     if (o.r === 'loadedmetadata') { rec.useBlob = b; break; }
-    why = o.r; closeMediaEl(o); o = null;
+    why = o.r;
+    diag.el = `${elState(o.el)} ${why === 'timeout' ? '시간초과' : '오류'}`;
+    closeMediaEl(o); o = null;
   }
   if (!o) {
-    if (kind === 'audio') throw new Error('이 소리 파일을 이 브라우저가 못 열어요');
-    throw cantOpen(probe, why);
+    if (kind === 'audio') { const e = new Error('이 소리 파일을 이 브라우저가 못 열어요'); e.why = why; throw withDiag(e, diag); }
+    throw cantOpen(probe, why, diag);
   }
   const el = o.el;
   try {
@@ -312,7 +492,8 @@ async function analyze(file, kind, known = 0, opt = {}) {
       }
       rec.width = el.videoWidth; rec.height = el.videoHeight;
       if (!rec.width) {
-        if (probe?.video) throw cantOpen(probe, 'error'); // 그림 트랙은 있는데 못 푼다(HEVC 미지원 등)
+        diag.el = `${elState(el)} 크기0`;
+        if (probe?.video) throw cantOpen(probe, 'error', diag); // 그림 트랙은 있는데 못 푼다(HEVC 미지원 등)
         rec.kind = kind = 'audio';
       }
     }
@@ -352,26 +533,97 @@ async function analyze(file, kind, known = 0, opt = {}) {
   } finally {
     closeMediaEl(o);
   }
-  // 소리(파형). 큰 파일을 통째로 읽으면 폰 탭이 죽는다 → 건너뛰고 소리는 그대로 낸다(파형만 없음)
-  const decodeMax = lowMem() ? 100 * MB : 400 * MB;
-  let decoded = false;
-  if (file.size < decodeMax) {
+}
+
+async function analyze(file, kind, known = 0, opt = {}) {
+  const prog = opt.onProgress || (() => {});
+  const rec = { kind, duration: 0, width: 0, height: 0, hasAudio: false, thumbs: [], peaks: null, peakRate: PEAK_RATE };
+  if (kind === 'image') {
+    const bmp = await createImageBitmap(file);
+    rec.width = bmp.width; rec.height = bmp.height; rec.duration = 3;
+    const th = 160, tw = Math.max(1, Math.round(th * bmp.width / bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.min(tw, 400); c.height = th;
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    rec.thumbs = [await canvasToBlob(c)];
+    bmp.close?.();
+    return rec;
+  }
+  const ext = opt.ext || '';
+  const iso = ['mp4', 'mov', 'm4a'].includes(ext) || /mp4|quicktime|m4a/.test(file.type || '');
+  const diag = newDiag(file);
+  let probe = null;
+  if (iso) { try { probe = await probeIso(file); } catch (e) { probe = null; } }
+  if (probe?.codecs?.length) diag.codec = probe.codecs.join('/');
+  if (kind === 'video' && probe && !probe.video && probe.audio) kind = rec.kind = 'audio'; // 그림 없는 mov/mp4
+
+  prog({ stage: 'open' });
+  // 녹화한 webm(길이 정보 없음)은 예전처럼 영상 요소 먼저, 나머지는 Mediabunny 먼저
+  const mbFirst = ext !== 'webm' && !/webm/.test(file.type || '');
+  let meta = mbFirst ? await mbMetaT(file, kind, diag) : null;
+  // 파일 상자만으로 끝낼 수 있나: 길이를 알고, 그림은 VideoDecoder로 풀 수 있거나 소리뿐인 파일
+  const metaEnough = (mt) => mt && mt.duration > 0 && (mt.vt ? mt.vDec && mt.width > 0 : !!mt.at);
+  const fromMeta = async (mt, thumbs) => {
+    if (!mt.vt) kind = rec.kind = 'audio';
+    rec.duration = mt.duration;
+    if (mt.vt) {
+      rec.width = mt.width; rec.height = mt.height;
+      rec.useBlob = playableBlob(file, iso);
+      if (thumbs) await mbThumbs(mt, rec, prog, diag);
+    }
+  };
+  try {
+    if (metaEnough(meta)) {
+      await fromMeta(meta, true);
+      rec.via = 'mb';
+    } else {
+      try {
+        await analyzeEl(file, rec, known, probe, prog, diag, iso, !!(meta && meta.duration > 0));
+        kind = rec.kind;
+        rec.via = 'el';
+      } catch (e) {
+        if (!meta && !mbFirst) meta = await mbMetaT(file, kind, diag); // webm: 영상 요소가 못 열면 Mediabunny로
+        if (metaEnough(meta)) { await fromMeta(meta, true); rec.via = 'mb'; }
+        // 영상 요소가 끝내 안 열렸지만(손길 없이는 막는 앱 속 브라우저 등) 파일 상자에서 길이·크기는 읽었다
+        // → 썸네일 없이 가져온다. 화면을 누르면 미리보기 요소를 깨운다
+        else if (meta && meta.duration > 0 && e.why === 'timeout' && (meta.width > 0 || !meta.vt)) { await fromMeta(meta, false); rec.via = 'meta'; }
+        else throw withDiag(e, diag);
+      }
+    }
+    // 소리(파형)
     prog({ stage: 'sound' });
-    try {
-      const ab = await decodeAudio(file);
-      rec.hasAudio = ab.length > 0;
-      rec.peaks = computePeaks(ab);
-      if (!rec.duration) rec.duration = ab.duration;
-      decoded = true;
-    } catch (e) { rec.hasAudio = false; }
+    let decoded = false;
+    if (meta && !meta.at) { rec.hasAudio = false; rec.peaks = null; decoded = true; } // 소리 트랙 없음 → 파일을 읽을 필요 없다
+    if (!decoded && meta?.at && meta.aDec) {
+      try {
+        const pk = await within(mbPeaks(meta.at, rec.duration || meta.duration).catch((e) => { diag.mb += ' 소리오류 ' + shortErr(e); return null; }), 90000, null);
+        if (pk) { rec.hasAudio = true; rec.peaks = pk; decoded = true; }
+      } catch (e) { diag.mb += ' 소리오류 ' + shortErr(e); }
+    }
+    // 예전 방식: 통째로 풀기. 큰 파일은 폰 탭이 죽는다 → 건너뛰고 소리는 그대로 낸다(파형만 없음)
+    const decodeMax = lowMem() ? 100 * MB : 400 * MB;
+    let tried = false;
+    if (!decoded && file.size < decodeMax) {
+      tried = true;
+      try {
+        const ab = await decodeAudio(file);
+        rec.hasAudio = ab.length > 0;
+        rec.peaks = computePeaks(ab);
+        if (!rec.duration) rec.duration = ab.duration;
+        decoded = true;
+      } catch (e) { rec.hasAudio = false; }
+    }
+    if (!decoded) {
+      if (kind === 'audio') rec.hasAudio = true;
+      else if (meta) rec.hasAudio = !!meta.at;
+      else if (probe) rec.hasAudio = probe.audio;
+      else rec.hasAudio = !tried; // 너무 커서 못 읽은 영상은 소리가 있다고 본다
+      rec.peaks = null;
+    }
+  } finally {
+    try { meta?.input.dispose(); } catch (e) { /* */ }
   }
-  if (!decoded) {
-    if (kind === 'audio') rec.hasAudio = true;
-    else if (probe) rec.hasAudio = probe.audio;
-    else rec.hasAudio = file.size >= decodeMax; // 너무 커서 못 읽은 영상은 소리가 있다고 본다
-    rec.peaks = null;
-  }
-  if (kind === 'audio' && !rec.duration) throw new Error('길이를 알 수 없는 오디오');
+  if (kind === 'audio' && !rec.duration) throw withDiag(new Error('길이를 알 수 없는 오디오'), diag);
+  rec.diag = diagText(diag);
   return rec;
 }
 
@@ -440,11 +692,48 @@ export async function removeMedia(id) {
   await db.del('media', id);
 }
 
+// 소리 전체(내보내기·자막용). AudioDecoder가 있으면 조각씩 풀어 붙인다(파일을 통째로 안 읽음), 없으면 예전 방식
+async function mbAudioBuffer(blob) {
+  if (!HAS_AD() || typeof AudioBuffer === 'undefined') return null; // 사파리 26 전에는 AudioDecoder가 없다
+  let input = null;
+  try {
+    const r = await mbInput(blob);
+    input = r.input;
+    const at = await input.getPrimaryAudioTrack();
+    if (!at || !(await at.canDecode())) return null;
+    const sr = await at.getSampleRate();
+    const ch = Math.max(1, Math.min(2, await at.getNumberOfChannels()));
+    const dur = await at.computeDuration();
+    const len = Math.max(1, Math.ceil(dur * sr));
+    if (!(sr > 0) || len > sr * 60 * 60 * 3) return null;
+    const out = new AudioBuffer({ length: len, numberOfChannels: ch, sampleRate: sr });
+    const sink = new r.mb.AudioBufferSink(at);
+    for await (const { buffer, timestamp } of sink.buffers()) {
+      if (buffer.sampleRate !== sr) return null; // 풀린 소리 빠르기가 다르면(드묾) 예전 방식으로
+      let o = Math.round(timestamp * sr);
+      for (let c = 0; c < ch; c++) {
+        let s = buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1));
+        let oo = o;
+        if (oo < 0) { s = s.subarray(-oo); oo = 0; }
+        if (oo >= len || !s.length) continue;
+        if (oo + s.length > len) s = s.subarray(0, len - oo);
+        out.copyToChannel(s, c, oo);
+      }
+    }
+    return out;
+  } catch (e) {
+    console.warn('소리 풀기(Mediabunny) 실패 → 예전 방식', e);
+    return null;
+  } finally {
+    try { input?.dispose(); } catch (e) { /* */ }
+  }
+}
+
 export async function getAudioBuffer(id) {
   if (audioBuffers.has(id)) return audioBuffers.get(id);
   const m = media.get(id);
   if (!m || !m.blob) return null;
-  const p = decodeAudio(m.blob).catch(() => null);
+  const p = mbAudioBuffer(m.blob).then((b) => b || decodeAudio(m.blob)).catch(() => null);
   audioBuffers.set(id, p);
   return p;
 }
@@ -456,4 +745,85 @@ export function thumbAt(m, srcT) {
   if (!arr.length) return null;
   const i = Math.max(0, Math.min(arr.length - 1, Math.floor(srcT / (m.duration || 1) * arr.length)));
   return arr[i];
+}
+
+// ── 영상 요소가 준비 전일 때 쓰는 그림 공급자(클립 하나에 하나) ──
+// 원하는 원본 시각을 get(t)로 알려 주면 뒤에서 VideoDecoder로 풀어 두고, 다 풀리면 onReady를 부른다.
+// 앞으로만 가면(재생) 이어서 풀고, 뒤로 가거나 멀리 뛰면 그 자리부터 다시 푼다.
+export const canFeed = () => HAS_VD();
+export class FrameFeed {
+  constructor(m, onReady) {
+    this.m = m; this.onReady = onReady;
+    this.want = 0; this.cur = null; this.next = null; this.ended = false;
+    this.iter = null; this.sink = null; this.input = null;
+    this.busy = false; this.dead = false; this.used = performance.now();
+    this.frame = null; this.emptyAt = -1;
+  }
+  get(t) {
+    this.used = performance.now();
+    if (this.dead) return null;
+    this.want = Math.max(0, t);
+    if (this.ended && !this.cur && Math.abs(this.want - this.emptyAt) < 1e-3) return this.frame; // 그 자리에 그림이 없다
+    if (!this.busy && !this.fresh(this.want)) this.pump();
+    return this.frame;
+  }
+  fresh(t) {
+    if (!this.cur || t < this.cur.timestamp - 1e-4) return false;
+    if (this.next) return t < this.next.timestamp - 1e-4;
+    return this.ended;
+  }
+  async open() {
+    const r = await mbInput(this.m.blob);
+    this.input = r.input;
+    const vt = await this.input.getPrimaryVideoTrack();
+    if (!vt || !(await vt.canDecode())) throw new Error('decode 불가');
+    const sz = fitSize(this.m.width, this.m.height, lowMem() ? 960 : 1280);
+    this.sink = new r.mb.CanvasSink(vt, sz ? { width: sz.w, height: sz.h, fit: 'fill', poolSize: 3 } : { poolSize: 3 });
+  }
+  async step() {
+    const r = await this.iter.next();
+    if (r.done || !r.value) { this.ended = true; return null; }
+    return r.value;
+  }
+  async pump() {
+    this.busy = true;
+    try {
+      if (!this.sink) await this.open();
+      for (let guard = 0; guard < 2000 && !this.dead; guard++) {
+        const t = this.want;
+        if (this.fresh(t)) break;
+        const far = !this.iter || !this.cur || t < this.cur.timestamp - 1e-4 || (this.next && t > this.next.timestamp + 1.5) || (!this.next && this.ended && t < this.cur.timestamp);
+        if (far) {
+          try { this.iter?.return?.().catch?.(() => {}); } catch (e) { /* */ }
+          this.iter = this.sink.canvases(t);
+          this.ended = false;
+          this.cur = await this.step();
+          this.next = this.cur ? await this.step() : null;
+        } else {
+          // 앞으로: 조금씩 따라간다(한 번에 너무 많이 풀면 화면이 멈춘 듯 보이므로 몇 장마다 그려 준다)
+          for (let k = 0; k < 8 && this.next && this.next.timestamp <= t + 1e-4; k++) {
+            this.cur = this.next;
+            this.next = await this.step();
+          }
+        }
+        if (this.dead) break;
+        if (this.cur) {
+          const cv = this.cur.canvas;
+          this.frame = { img: cv, w: cv.width, h: cv.height };
+          try { this.onReady?.(); } catch (e) { /* */ }
+        } else if (this.ended) { this.emptyAt = t; break; }
+      }
+    } catch (e) {
+      if (!this.dead) console.warn('그림 풀기 실패(멈춘 화면은 썸네일로)', e);
+      this.dead = true;
+    } finally {
+      this.busy = false;
+    }
+  }
+  close() {
+    this.dead = true;
+    try { this.iter?.return?.().catch?.(() => {}); } catch (e) { /* */ }
+    try { this.input?.dispose(); } catch (e) { /* */ }
+    this.iter = null; this.sink = null; this.cur = null; this.next = null; this.frame = null;
+  }
 }

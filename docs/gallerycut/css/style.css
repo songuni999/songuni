@@ -378,6 +378,10 @@ body.photo-mode #resizer { pointer-events: none; }
 .toast.out { opacity: 0; transform: translateY(6px); transition: .35s; }
 .toast-hint { font-size: 12px; color: var(--fg3); }
 .toast-act { color: var(--acc); font-weight: 700; }
+.toast.has-detail { flex-wrap: wrap; border-radius: 16px; }
+.toast-detail { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; font-size: 11px; line-height: 1.35; color: var(--fg3); word-break: break-all; }
+.toast-detail span { flex: 1 1 auto; min-width: 0; }
+.toast-copy { flex: 0 0 auto; font-size: 12px; color: var(--acc); font-weight: 700; padding: 4px 8px; border: 1px solid #4a4a55; border-radius: 12px; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } }
 .toast .spin { flex: 0 0 auto; width: 16px; height: 16px; border: 2px solid #5a5a66; border-top-color: var(--acc); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

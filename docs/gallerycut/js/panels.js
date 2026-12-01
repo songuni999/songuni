@@ -104,7 +104,7 @@ export async function importFiles(files, opt = {}) {
       pt.set(`${head} · ${isVid ? '영상' : '파일'} ${STAGE.check}…`);
       const onProgress = (p) => pt.set(p.stage === 'thumbs' ? `${head} · 미리보기 ${p.i}/${p.n}` : `${head} · ${isVid && p.stage === 'open' ? '영상 ' : ''}${STAGE[p.stage] || '처리 중'}…`);
       try { ok.push(await importFile(files[i], { onProgress })); }
-      catch (e) { bad.push([files[i].name, e.message, !!e.friendly]); }
+      catch (e) { bad.push([files[i].name, e.message, !!e.friendly, e.diag || '']); }
     }
   } finally {
     pt.done();
@@ -112,7 +112,10 @@ export async function importFiles(files, opt = {}) {
     document.body.classList.remove('importing');
   }
   store.emit('media');
-  for (const [n, r, friendly] of bad.slice(0, 3)) toast(`못 가져왔어요: ${n.slice(0, 30)} — ${r}`, { type: 'err', ms: friendly ? 12000 : 6000 });
+  for (const [n, r, friendly, diag] of bad.slice(0, 3)) {
+    toast(`못 가져왔어요: ${n.slice(0, 30)} — ${r}`, { type: 'err', ms: diag ? 20000 : friendly ? 12000 : 6000, detail: diag ? `${n.slice(0, 40)} · ${diag}` : '' });
+    if (diag) console.warn('가져오기 진단:', n, diag);
+  }
   if (!ok.length) return;
   const wasEmpty = store.duration() === 0;
   if (wasEmpty) {
