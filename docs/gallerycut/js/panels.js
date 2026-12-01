@@ -13,6 +13,7 @@ import { openPhoto, isPhotoCollage } from './photo.js';
 import { LAYOUTS, drawLayoutThumb, cellCount } from './collage.js';
 import { collageCellAtClient, flashCell } from './preview.js';
 import { openRecordDialog } from './screenrec.js';
+import { openCaptionDialog, captionClips, applyCaptionStyle } from './caption.js';
 
 const TABS_VIDEO = [
   ['media', '미디어', 'media'], ['collage', '분할', 'layout'], ['audio', '오디오', 'music'], ['text', '텍스트', 'text'],
@@ -47,6 +48,15 @@ export function initPanels(el) {
     lastCol = col;
   });
   store.on('openTab', (t) => openTab(t));
+  // 텍스트 탭: 자동 자막 개수나 고른 클립이 바뀌면 버튼·스타일 줄을 다시 그린다
+  let capSig = '';
+  const capCheck = () => {
+    if (current !== 'text' || store.mode !== 'video') return;
+    const sel = store.selected();
+    const sig = captionClips().length + '|' + !!(sel && ['video', 'audio', 'collage'].includes(sel.clip.type));
+    if (sig !== capSig) { capSig = sig; renderBody(); }
+  };
+  store.on('project', capCheck); store.on('select', capCheck);
   renderTabs(); renderBody();
 }
 export const leftTab = () => current;
@@ -295,6 +305,19 @@ export function openFillMany(f) {
 }
 
 function textTab() {
+  if (store.mode === 'video') {
+    const sel = store.selected();
+    const onClip = sel && ['video', 'audio', 'collage'].includes(sel.clip.type);
+    body.append(h('button', { class: 'import-box small cap-btn', id: 'cap-open', onclick: () => openCaptionDialog(), dataset: { tip: onClip ? '고른 클립의 말소리를 듣고 자막을 자동으로 깔아요' : '전체 영상의 말소리를 듣고 자막을 자동으로 깔아요(클립을 고르면 그 클립만)' } },
+      h('span', { class: 'import-plus' }, icon('cc', 20)), h('span', { class: 'import-title' }, '자동 자막'), h('span', { class: 'import-sub cap-sub' }, onClip ? '고른 클립' : '전체')));
+    const caps = captionClips();
+    if (caps.length) {
+      body.append(h('div', { class: 'lp-sub' }, `자막 스타일 한 번에 바꾸기 (자동 자막 ${caps.length}개)`));
+      body.append(h('div', { class: 'chip-grid cap-all', id: 'cap-all' }, TEXT_PRESETS.map((p) => h('button', {
+        class: 'chip', dataset: { tip: `자동 자막 ${caps.length}개 전체를 '${p.name}' 스타일로 바꿔요`, preset: p.id }, onclick: () => applyCaptionStyle(p.id),
+      }, p.name))));
+    }
+  }
   body.append(h('button', { class: 'import-box small', onclick: () => act.addText('basic'), dataset: { tip: '재생헤드 위치에 3초짜리 텍스트를 넣어요' } },
     h('span', { class: 'import-plus' }, 'T'), h('span', { class: 'import-title' }, '기본 텍스트 넣기')));
   body.append(h('div', { class: 'lp-sub' }, '스타일 골라 넣기'));

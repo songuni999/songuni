@@ -16,6 +16,7 @@ import { startTour } from './onboard.js';
 import * as act from './actions.js';
 import { testRecord } from './screenrec.js';
 import { applyLayoutClass, initMobile as initPhoneLayout } from './mobile.js';
+import * as caption from './caption.js';
 
 function buildTopbar() {
   const bar = $('#topbar');
@@ -203,6 +204,7 @@ window.__nyangcut = {
   findClip: (id) => findClip(store.p, id),
   canvasSize: () => canvasSize(store.p),
   openTab,
+  caption, // 시험용: 자동 자막(runCaption·openCaptionDialog·applyCaptionStyle)
   testRecord, // 시험용: 가짜 스트림으로 화면 녹화 길 전체를 돌린다
 };
 

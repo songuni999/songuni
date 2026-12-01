@@ -645,3 +645,20 @@ body.m .crop-rect .ch::before { content: ""; position: absolute; inset: -12px; }
   body.m .m-seg button { width: 36px; }
   body.m .m-export { padding: 0 9px; }
 }
+
+/* 자동 자막 */
+.cap-modal { width: 520px; }
+.cap-opts { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cap-opts .lp-sub { margin: 10px 2px 4px; }
+.cap-seg .cap-mbtn { display: flex; flex-direction: column; align-items: center; gap: 2px; white-space: normal; min-width: 0; padding: 8px 6px; }
+.cap-seg .cap-mbtn b { font-size: 14px; }
+.cap-seg .cap-mbtn small { font-size: 11px; color: var(--fg2); }
+.cap-styles, .cap-all { min-width: 0; }
+.cap-target { color: var(--fg); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cap-result { display: flex; flex-direction: column; gap: 6px; }
+.cap-result.hidden { display: none; }
+.cap-done { display: flex; align-items: center; gap: 8px; color: var(--acc); font-size: 16px; }
+.cap-btn .import-plus { display: inline-flex; align-items: center; justify-content: center; }
+.cap-btn .cap-sub { margin-left: auto; font-size: 11px; color: var(--fg2); }
+.cap-btn { flex-wrap: nowrap; gap: 8px; }
+body.m .cap-modal .chip-grid { max-height: 30vh; overflow-y: auto; }

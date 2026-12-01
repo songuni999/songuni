@@ -10,6 +10,7 @@ import { setMode, openCrop, rotate90, renderPhotoBlob } from './photo.js';
 import { openExportDialog } from './export.js';
 import { openTextEditor } from './preview.js';
 import * as act from './actions.js';
+import { openCaptionDialog } from './caption.js';
 
 const coarse = window.matchMedia ? matchMedia('(pointer: coarse) and (hover: none)') : null;
 export const isMobile = () => document.body.classList.contains('m');
@@ -199,6 +200,7 @@ function mainTools() {
     T('media', '미디어', () => openLeft('media')),
     T('music', '오디오', () => openLeft('audio')),
     T('text', '텍스트', () => openLeft('text')),
+    T('cc', '자동 자막', () => { closeSheet(); openCaptionDialog(); }),
     T('sticker', '스티커', () => openLeft('sticker')),
     T('layout', '분할', () => openLeft('collage', '분할 화면')),
     T('trans', '전환', () => openLeft('trans')),
@@ -218,16 +220,18 @@ function clipTools(f) {
   const del = T('trash', '삭제', () => act.del(), 'danger');
   const pos = R2('layers', '위치·크기', 'basic');
   const out = [];
-  if (ty === 'video') out.push(splitB, R2('speed', '속도', 'speed'), R2('vol', '볼륨', 'audio'), R2('anim', '애니메이션', 'anim'), R2('filter', '필터', 'filter'), R2('adjust', '조정', 'adjust'), R2('crop', '크롭', 'crop'), pos);
+  const capB = T('cc', '자동 자막', () => { closeSheet(); openCaptionDialog(); });
+  if (ty === 'video') out.push(capB, splitB, R2('speed', '속도', 'speed'), R2('vol', '볼륨', 'audio'), R2('anim', '애니메이션', 'anim'), R2('filter', '필터', 'filter'), R2('adjust', '조정', 'adjust'), R2('crop', '크롭', 'crop'), pos);
   else if (ty === 'image') out.push(splitB, R2('anim', '애니메이션', 'anim'), R2('filter', '필터', 'filter'), R2('adjust', '조정', 'adjust'), R2('crop', '크롭', 'crop'), pos);
-  else if (ty === 'collage') out.push(R2('layout', '칸 채우기', 'collage'), splitB, R2('vol', '볼륨', 'audio'), R2('anim', '애니메이션', 'anim'), R2('filter', '필터', 'filter'), R2('adjust', '조정', 'adjust'), pos);
+  else if (ty === 'collage') out.push(R2('layout', '칸 채우기', 'collage'), capB, splitB, R2('vol', '볼륨', 'audio'), R2('anim', '애니메이션', 'anim'), R2('filter', '필터', 'filter'), R2('adjust', '조정', 'adjust'), pos);
   else if (ty === 'text') {
     out.push(T('edit', '글 고치기', () => { closeSheet(); openTextEditor(c.id); }), R2('text', '스타일', 'text'), pos);
+    if (c.cap === 1 && !photo) out.push(T('cc', '자막 전체 스타일', () => { store.select(null); openLeft('text', '텍스트'); }));
     if (!photo) out.push(R2('anim', '애니메이션', 'anim'), splitB);
   } else if (ty === 'sticker') {
     out.push(pos);
     if (!photo) out.push(R2('anim', '애니메이션', 'anim'), splitB);
-  } else if (ty === 'audio') out.push(splitB, R2('vol', '볼륨', 'audio'), R2('speed', '속도', 'speed'));
+  } else if (ty === 'audio') out.push(capB, splitB, R2('vol', '볼륨', 'audio'), R2('speed', '속도', 'speed'));
   if (main && !photo && (ty === 'video' || ty === 'image' || ty === 'collage')) out.push(R2('bg', '배경', 'bg'));
   if (!photo) out.push(dup);
   out.push(del);
