@@ -1,6 +1,6 @@
 // 왼쪽 재료 패널: 미디어·오디오·텍스트·스티커·전환·필터
 import { store } from './store.js';
-import { h, toast, fmtDur, fmtBytes } from './util.js';
+import { h, toast, progressToast, fmtDur, fmtBytes } from './util.js';
 import { icon } from './icons.js';
 import { media, importFile, removeMedia, ACCEPT, ACCEPT_IMAGE } from './media.js';
 import { TEXT_PRESETS, presetStyle, STICKERS, TRANSITIONS, FILTERS, effectiveFx } from './effects.js';
@@ -93,14 +93,26 @@ export async function importFiles(files, opt = {}) {
   const ok = [], bad = [];
   const box = document.getElementById('import-box');
   box?.classList.add('busy');
-  for (let i = 0; i < files.length; i++) {
-    toast(`가져오는 중… (${i + 1}/${files.length})`, { ms: 1500 });
-    try { ok.push(await importFile(files[i])); }
-    catch (e) { bad.push([files[i].name, e.message]); }
+  document.body.classList.add('importing');
+  // 아이폰은 큰 영상을 여는 데 오래 걸린다 → 끝날 때까지 진행 알림을 계속 띄운다
+  const pt = progressToast('가져오는 중…');
+  const STAGE = { check: '확인 중', open: '여는 중', sound: '소리 읽는 중', save: '저장 중' };
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const head = files.length > 1 ? `가져오는 중 ${i + 1}/${files.length}` : '가져오는 중';
+      const isVid = /^video\//.test(files[i].type || '') || /\.(mp4|mov|webm)$/i.test(files[i].name || '');
+      pt.set(`${head} · ${isVid ? '영상' : '파일'} ${STAGE.check}…`);
+      const onProgress = (p) => pt.set(p.stage === 'thumbs' ? `${head} · 미리보기 ${p.i}/${p.n}` : `${head} · ${isVid && p.stage === 'open' ? '영상 ' : ''}${STAGE[p.stage] || '처리 중'}…`);
+      try { ok.push(await importFile(files[i], { onProgress })); }
+      catch (e) { bad.push([files[i].name, e.message, !!e.friendly]); }
+    }
+  } finally {
+    pt.done();
+    box?.classList.remove('busy');
+    document.body.classList.remove('importing');
   }
-  box?.classList.remove('busy');
   store.emit('media');
-  for (const [n, r] of bad.slice(0, 3)) toast(`못 가져왔어요: ${n.slice(0, 30)} — ${r}`, { type: 'err', ms: 5000 });
+  for (const [n, r, friendly] of bad.slice(0, 3)) toast(`못 가져왔어요: ${n.slice(0, 30)} — ${r}`, { type: 'err', ms: friendly ? 12000 : 6000 });
   if (!ok.length) return;
   const wasEmpty = store.duration() === 0;
   if (wasEmpty) {

@@ -83,9 +83,22 @@ export function toast(msg, opt = {}) {
     t.append(h('span', { class: 'toast-hint' }, document.body.classList.contains('m') ? '위 ↶ 로 되돌리기' : '되돌리기 Ctrl+Z'));
   }
   toastBox.append(t);
-  while (toastBox.children.length > 3) toastBox.firstChild.remove();
+  let loose;
+  while ((loose = toastBox.querySelectorAll('.toast:not(.sticky)')).length > 3) loose[0].remove();
   setTimeout(() => t.classList.add('out'), opt.ms || 2600);
   setTimeout(() => t.remove(), (opt.ms || 2600) + 400);
+}
+
+// 오래 걸리는 일 동안 계속 떠 있는 진행 알림(돌아가는 동그라미 + 바뀌는 문구)
+export function progressToast(msg) {
+  toastBox ||= document.getElementById('toasts');
+  const label = h('span', null, msg);
+  const t = h('div', { class: 'toast sticky', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), label);
+  toastBox?.prepend(t);
+  return {
+    set(m) { if (label.textContent !== m) label.textContent = m; },
+    done() { t.classList.add('out'); setTimeout(() => t.remove(), 400); },
+  };
 }
 
 export function download(blob, name) {
