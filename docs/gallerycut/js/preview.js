@@ -32,14 +32,16 @@ export function initPreview(root, holder) {
     h('div', null, '여기에 영상이 보여요'),
     emptyHint);
   cellLayer = h('div', { class: 'cg-layer hidden' });
-  box = h('div', { class: 'pv-box' }, canvas, overlay, guideV, guideH, cellLayer, selBox, empty);
+  const dbgEl = h('div', { class: 'pv-debug', 'aria-hidden': 'true' });
+  dbgEl.hidden = true;
+  box = h('div', { class: 'pv-box' }, canvas, overlay, guideV, guideH, cellLayer, selBox, empty, dbgEl);
   stage.append(box);
 
   timeCur = h('span', { class: 'tc-cur' }, '00:00:00');
   timeDur = h('span', { class: 'tc-dur' }, '00:00:00');
   playBtn = h('button', { class: 'btn-play', dataset: { tip: '재생 / 정지', key: 'Space' }, onclick: () => player.toggle() }, icon('play', 22));
   const ctrls = h('div', { class: 'pv-ctrls' },
-    h('div', { class: 'tc' }, timeCur, h('span', { class: 'muted' }, ' / '), timeDur),
+    h('div', { class: 'tc', onclick: tcTap }, timeCur, h('span', { class: 'muted' }, ' / '), timeDur),
     h('div', { class: 'pv-ctrl-mid' },
       h('button', { class: 'ibtn', dataset: { tip: '1프레임 뒤로', key: '←' }, onclick: () => store.setTime(store.t - 1 / FPS) }, icon('prev')),
       playBtn,
@@ -50,6 +52,14 @@ export function initPreview(root, holder) {
   root.append(stage, ctrls);
 
   player = new Player(canvas, holder);
+  // 숨은 진단 표시: 시간 표시를 빠르게 세 번 누르거나 주소 끝에 ?debug=1
+  let taps = [];
+  function tcTap() {
+    const now = performance.now();
+    taps = taps.filter((x) => now - x < 900); taps.push(now);
+    if (taps.length >= 3) { taps = []; player.setDebug(!player.dbg, dbgEl); }
+  }
+  try { if (new URLSearchParams(location.search).get('debug') === '1') player.setDebug(true, dbgEl); } catch (e) { /* */ }
 
   const relayout = () => {
     if (!store.p) return;

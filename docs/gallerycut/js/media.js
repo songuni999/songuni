@@ -1,6 +1,7 @@
 // 미디어 가져오기·검증·썸네일·파형
 import { db } from './db.js';
 import { uid, cleanText, fmtBytes, toast } from './util.js';
+import { makeFeedCore } from './feedcore.js';
 
 export const media = new Map(); // id → 기록(+실행 중 url/bitmap/thumbImgs)
 const audioBuffers = new Map();
@@ -747,83 +748,136 @@ export function thumbAt(m, srcT) {
   return arr[i];
 }
 
-// ── 영상 요소가 준비 전일 때 쓰는 그림 공급자(클립 하나에 하나) ──
-// 원하는 원본 시각을 get(t)로 알려 주면 뒤에서 VideoDecoder로 풀어 두고, 다 풀리면 onReady를 부른다.
-// 앞으로만 가면(재생) 이어서 풀고, 뒤로 가거나 멀리 뛰면 그 자리부터 다시 푼다.
+// ── 영상 요소가 안 열릴 때 쓰는 그림 공급자(클립 하나에 하나) ──
+// 워커(feed.worker.js)가 재생 위치보다 0.5~1초 앞서 미리보기 크기로 풀어 둔 그림을 줄 세워 두고,
+// get(t)는 그 줄에서 t에 맞는 그림을 바로 꺼낸다(기다리지 않는다). 늦은 그림은 건너뛰고 시계는 안 멈춘다.
+// 워커를 못 쓰면 화면 스레드에서 같은 일꾼(feedcore.js)을 돌린다.
 export const canFeed = () => HAS_VD();
+const feedLog = (...a) => { try { console.info('[그림공급]', ...a); } catch (e) { /* */ } };
 export class FrameFeed {
-  constructor(m, onReady) {
+  // size: 'preview'(폰은 짧은 변 540 이하, 미리보기 칸 크기) | 'export'(예전처럼 긴 변 960/1280)
+  constructor(m, onReady, { size = 'preview', box = null } = {}) {
     this.m = m; this.onReady = onReady;
-    this.want = 0; this.cur = null; this.next = null; this.ended = false;
-    this.iter = null; this.sink = null; this.input = null;
-    this.busy = false; this.dead = false; this.used = performance.now();
-    this.frame = null; this.emptyAt = -1;
+    this.q = []; this.shown = null;
+    this.gen = 0; this.seekT = -1; this.seekAt = 0; this.posT = -1; this.posAt = 0;
+    this.ended = false; this.dead = false; this.ready = false;
+    this.used = performance.now(); this.playing = false;
+    this.st = { mode: '', recv: 0, dropped: 0, decoded: 0, skipped: 0, restarts: 0 };
+    const low = lowMem();
+    let sz;
+    if (size === 'export') sz = fitSize(m.width, m.height, low ? 960 : 1280);
+    else {
+      const w = m.width || 1080, h = m.height || 1920;
+      const short = low ? 540 : 720;
+      let k = Math.min(1, short / Math.max(1, Math.min(w, h)));
+      if (box && box.w > 0 && box.h > 0) k = Math.min(k, Math.max(box.w, box.h, 360) / Math.max(w, h));
+      sz = { w: Math.max(2, Math.round(w * k / 2) * 2), h: Math.max(2, Math.round(h * k / 2) * 2) };
+    }
+    this.cfg = {
+      type: 'open', blob: m.blob, w: sz ? sz.w : (m.width || 640), h: sz ? sz.h : (m.height || 360),
+      fpsCap: low ? 30 : 60,
+      testDelay: (typeof window !== 'undefined' && window.__feedTestDelay) || 0,
+      drawCost: (typeof window !== 'undefined' && window.__feedTestDelay) ? 150000 : 0,
+    };
+    this.ahead = low ? 0.6 : 1.0;
+    this.start();
   }
-  get(t) {
-    this.used = performance.now();
-    if (this.dead) return null;
-    this.want = Math.max(0, t);
-    if (this.ended && !this.cur && Math.abs(this.want - this.emptyAt) < 1e-3) return this.frame; // 그 자리에 그림이 없다
-    if (!this.busy && !this.fresh(this.want)) this.pump();
-    return this.frame;
+  start() {
+    let w = null;
+    const canWorker = typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && !(typeof window !== 'undefined' && window.__feedNoWorker);
+    if (canWorker) {
+      try { w = new Worker(new URL('./feed.worker.js', import.meta.url), { type: 'module' }); } catch (e) { w = null; }
+    }
+    if (w) {
+      this.st.mode = 'worker'; this.worker = w;
+      w.onmessage = (e) => this.onMsg(e.data);
+      w.onerror = (e) => { try { e.preventDefault(); } catch (er) { /* */ } feedLog('워커 실패 → 화면 스레드로', e && e.message); this.inline(); };
+      this.send = (msg) => { try { w.postMessage(msg); } catch (e) { this.inline(); } };
+      // 워커가 조용히 안 뜨는 경우(일부 앱 속 브라우저): 4초 안에 준비 신호가 없으면 화면 스레드로
+      this.readyTimer = setTimeout(() => { if (!this.ready && !this.dead) { feedLog('워커 응답 없음 → 화면 스레드로'); this.inline(); } }, 4000);
+    } else this.inline(true);
+    this.send(this.cfg);
   }
-  fresh(t) {
-    if (!this.cur || t < this.cur.timestamp - 1e-4) return false;
-    if (this.next) return t < this.next.timestamp - 1e-4;
-    return this.ended;
-  }
-  async open() {
-    const r = await mbInput(this.m.blob);
-    this.input = r.input;
-    const vt = await this.input.getPrimaryVideoTrack();
-    if (!vt || !(await vt.canDecode())) throw new Error('decode 불가');
-    const sz = fitSize(this.m.width, this.m.height, lowMem() ? 960 : 1280);
-    this.sink = new r.mb.CanvasSink(vt, sz ? { width: sz.w, height: sz.h, fit: 'fill', poolSize: 3 } : { poolSize: 3 });
-  }
-  async step() {
-    const r = await this.iter.next();
-    if (r.done || !r.value) { this.ended = true; return null; }
-    return r.value;
-  }
-  async pump() {
-    this.busy = true;
-    try {
-      if (!this.sink) await this.open();
-      for (let guard = 0; guard < 2000 && !this.dead; guard++) {
-        const t = this.want;
-        if (this.fresh(t)) break;
-        const far = !this.iter || !this.cur || t < this.cur.timestamp - 1e-4 || (this.next && t > this.next.timestamp + 1.5) || (!this.next && this.ended && t < this.cur.timestamp);
-        if (far) {
-          try { this.iter?.return?.().catch?.(() => {}); } catch (e) { /* */ }
-          this.iter = this.sink.canvases(t);
-          this.ended = false;
-          this.cur = await this.step();
-          this.next = this.cur ? await this.step() : null;
-        } else {
-          // 앞으로: 조금씩 따라간다(한 번에 너무 많이 풀면 화면이 멈춘 듯 보이므로 몇 장마다 그려 준다)
-          for (let k = 0; k < 8 && this.next && this.next.timestamp <= t + 1e-4; k++) {
-            this.cur = this.next;
-            this.next = await this.step();
-          }
-        }
-        if (this.dead) break;
-        if (this.cur) {
-          const cv = this.cur.canvas;
-          this.frame = { img: cv, w: cv.width, h: cv.height };
-          try { this.onReady?.(); } catch (e) { /* */ }
-        } else if (this.ended) { this.emptyAt = t; break; }
-      }
-    } catch (e) {
-      if (!this.dead) console.warn('그림 풀기 실패(멈춘 화면은 썸네일로)', e);
-      this.dead = true;
-    } finally {
-      this.busy = false;
+  inline(first = false) {
+    if (this.dead || this.st.mode === 'main') return;
+    if (this.worker) { try { this.worker.terminate(); } catch (e) { /* */ } this.worker = null; }
+    clearTimeout(this.readyTimer);
+    this.st.mode = 'main';
+    const core = makeFeedCore((m) => this.onMsg(m), loadMB);
+    this.send = (msg) => core(msg);
+    // 시험용 느린 폰 흉내: 화면 스레드에서는 시험 장치가 VideoDecoder에 직접 걸어 두므로 여기서 또 늦추지 않는다
+    this.cfg = { ...this.cfg, testDelay: 0 };
+    if (first) return;
+    {
+      this.gen++; this.flush();
+      this.send(this.cfg);
+      if (this.seekT >= 0) this.seek(this.seekT);
     }
   }
+  onMsg(d) {
+    if (!d || this.dead) { if (d && d.bmp && d.bmp.close) d.bmp.close(); return; }
+    if (d.type === 'frame') {
+      if (d.gen !== this.gen) { if (d.bmp && d.bmp.close) d.bmp.close(); return; }
+      this.st.recv++;
+      if (d.st) Object.assign(this.st, { decoded: d.st.decoded, skipped: d.st.skipped, restarts: d.st.restarts });
+      this.q.push({ ts: d.ts, dur: d.dur, bmp: d.bmp, w: d.w, h: d.h });
+      if (!this.playing || !this.shown) { try { this.onReady?.(); } catch (e) { /* */ } }
+    } else if (d.type === 'ready') {
+      this.ready = true; clearTimeout(this.readyTimer);
+    } else if (d.type === 'end') {
+      if (d.gen === this.gen) this.ended = true;
+    } else if (d.type === 'error') {
+      if (this.st.mode === 'worker') { feedLog('워커에서 실패 → 화면 스레드로', d.phase, d.msg); this.inline(); return; }
+      console.warn('그림 풀기 실패(멈춘 화면은 썸네일로)', d.msg);
+      this.dead = true;
+    }
+  }
+  free(x) { if (x && x.bmp && x.bmp.close && x !== this.shown) { try { x.bmp.close(); } catch (e) { /* */ } } }
+  flush() { for (const x of this.q) this.free(x); this.q = []; }
+  seek(t) {
+    this.gen++; this.seekT = t; this.seekAt = performance.now(); this.ended = false;
+    this.flush();
+    this.posT = t; this.posAt = this.seekAt;
+    this.send({ type: 'seek', gen: this.gen, t, ahead: this.playing ? this.ahead : 0.12 });
+  }
+  // t: 원하는 원본 시각, playing: 재생 중이면 앞서 풀고 늦은 그림은 버린다
+  get(t, playing = false) {
+    const now = performance.now();
+    this.used = now; this.playing = playing;
+    if (this.dead) return this.out();
+    t = Math.max(0, t);
+    const q = this.q;
+    // 지나간 그림 버리기: t 이하인 것 중 마지막 하나만 남긴다
+    while (q.length >= 2 && q[1].ts <= t + 1e-4) { const x = q.shift(); if (playing && x !== this.shown) this.st.dropped++; this.free(x); }
+    const head = q[0];
+    const pending = this.seekT >= 0 && now - this.seekAt < 1500 && Math.abs(this.seekT - t) < (playing ? 1.0 : 0.04);
+    let need = false;
+    if (!head) need = !pending && !(this.ended && this.seekT >= 0 && t >= this.seekT - 1e-3);
+    else if (head.ts > t + (playing ? 0.25 : 0.05)) need = !pending; // 줄보다 뒤로 갔다
+    else if (t - (head.ts + (head.dur || 0)) > (playing ? 1.2 : 2.0) && !this.ended) need = !pending; // 너무 앞서 갔다
+    // 재생 중 뒤처져서 다시 잡을 때는 조금 더 앞에서 시작한다(푸는 동안 시계가 앞서 가므로)
+    if (need) this.seek(playing ? t + (head ? 0.4 : 0.05) : t);
+    else if (Math.abs(t - this.posT) > 0.02 || now - this.posAt > 100) {
+      this.posT = t; this.posAt = now;
+      this.send({ type: 'pos', t, ahead: playing ? this.ahead : 0.12 });
+    }
+    const f = q[0] && q[0].ts <= t + (playing ? 0.05 : 0.02) ? q[0] : null;
+    if (f && f !== this.shown) {
+      const old = this.shown; this.shown = f;
+      if (old && !q.includes(old)) this.free(old);
+    }
+    return this.out();
+  }
+  out() { const s = this.shown; return s ? { img: s.bmp, w: s.w, h: s.h, ts: s.ts, feed: true } : null; }
   close() {
     this.dead = true;
-    try { this.iter?.return?.().catch?.(() => {}); } catch (e) { /* */ }
-    try { this.input?.dispose(); } catch (e) { /* */ }
-    this.iter = null; this.sink = null; this.cur = null; this.next = null; this.frame = null;
+    clearTimeout(this.readyTimer);
+    try { this.send?.({ type: 'close' }); } catch (e) { /* */ }
+    const w = this.worker; this.worker = null;
+    if (w) setTimeout(() => { try { w.terminate(); } catch (e) { /* */ } }, 50);
+    const s = this.shown; this.shown = null;
+    for (const x of this.q) this.free(x);
+    this.q = [];
+    if (s && s.bmp && s.bmp.close) { try { s.bmp.close(); } catch (e) { /* */ } }
   }
 }

@@ -156,6 +156,8 @@ kbd { display: inline-block; padding: 1px 6px; border-radius: 5px; background: #
 .pv-box { position: relative; box-shadow: 0 0 0 1px #2c2c34, 0 6px 30px rgba(0,0,0,.4); background: #000; }
 .pv-canvas { display: block; }
 .pv-overlay { position: absolute; inset: 0; touch-action: none; }
+.pv-debug { position: absolute; left: 6px; top: 6px; z-index: 6; max-width: calc(100% - 12px); background: rgba(0,0,0,.72); color: #8ef5a8; font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace; padding: 4px 7px; border-radius: 6px; white-space: pre-wrap; pointer-events: none; }
+.pv-debug[hidden] { display: none; }
 .pv-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--fg2); text-align: center; pointer-events: none; padding: 16px; }
 .pv-empty-icon { color: var(--acc); opacity: .8; }
 .sel-box { position: absolute; border: 2px solid var(--acc); box-shadow: 0 0 0 1px rgba(0,0,0,.5); cursor: move; touch-action: none; }
