@@ -6,3 +6,4 @@ reports/*.html
 !docs/
 paper_state.json*
 paper_trades.csv
+eth_watch_state.json*
