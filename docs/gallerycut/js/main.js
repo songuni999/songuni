@@ -17,6 +17,7 @@ import * as act from './actions.js';
 import { testRecord } from './screenrec.js';
 import { applyLayoutClass, initMobile as initPhoneLayout } from './mobile.js';
 import * as caption from './caption.js';
+import * as short from './highlight.js';
 
 function buildTopbar() {
   const bar = $('#topbar');
@@ -56,6 +57,8 @@ function buildTopbar() {
     saveDot.textContent = s === 'saved' ? '저장됨' : s === 'error' ? '저장 실패(용량?)' : '저장 중…';
     saveDot.className = 'save-state ' + s;
   });
+  const shortBtn = h('button', { class: 'btn-short', id: 'btn-short', dataset: { tip: '긴 영상을 15~60초 세로 숏폼 초안으로 만들어요' }, onclick: () => short.openShortDialog() }, icon('short', 18), h('span', null, '숏폼 만들기'));
+  store.on('mode', () => { shortBtn.classList.toggle('hidden', store.mode === 'photo'); });
   const exportBtn = h('button', { class: 'btn-export', id: 'btn-export', dataset: { tip: '완성 영상을 MP4로 저장' }, onclick: () => openExportDialog() }, icon('export', 18), h('span', { id: 'export-label' }, '내보내기'));
   store.on('mode', () => { $('#export-label').textContent = store.mode === 'photo' ? '사진 저장' : '내보내기'; exportBtn.dataset.tip = store.mode === 'photo' ? '사진을 PNG로 저장' : '완성 영상을 MP4로 저장'; });
 
@@ -66,7 +69,7 @@ function buildTopbar() {
       h('button', { class: 'ibtn', dataset: { tip: '실행취소', key: 'Ctrl+Z' }, onclick: () => store.undo() }, icon('undo')),
       h('button', { class: 'ibtn', dataset: { tip: '다시 실행', key: 'Ctrl+Shift+Z' }, onclick: () => store.redo() }, icon('redo')),
       h('button', { class: 'ibtn', id: 'btn-help', dataset: { tip: '단축키 표·도움말', key: '?' }, onclick: () => openKeys() }, icon('help')),
-      exportBtn));
+      shortBtn, exportBtn));
   syncName(); syncAsp();
 }
 
@@ -205,6 +208,7 @@ window.__nyangcut = {
   canvasSize: () => canvasSize(store.p),
   openTab,
   caption, // 시험용: 자동 자막(runCaption·openCaptionDialog·applyCaptionStyle)
+  short, // 시험용: 숏폼 만들기(makeShort·openShortDialog·shortDebug)
   testRecord, // 시험용: 가짜 스트림으로 화면 녹화 길 전체를 돌린다
 };
 

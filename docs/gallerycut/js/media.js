@@ -690,6 +690,7 @@ export async function removeMedia(id) {
   try { URL.revokeObjectURL(m.url); if (m.thumbUrl) URL.revokeObjectURL(m.thumbUrl); } catch (e) { /* */ }
   media.delete(id);
   audioBuffers.delete(id);
+  for (let i = winCache.length - 1; i >= 0; i--) if (winCache[i].id === id) winCache.splice(i, 1);
   await db.del('media', id);
 }
 
@@ -730,13 +731,165 @@ async function mbAudioBuffer(blob) {
   }
 }
 
+// 폰에서 파일을 통째로 메모리에 읽어 풀면(decodeAudioData) 탭이 죽는 크기. 가져오기 파형과 같은 기준
+const FULL_PHONE_MAX = 100 * MB;
+const isPhone = () => lowMem() || (typeof document !== 'undefined' && !!document.body && document.body.classList.contains('m'));
+const fullDecodeRisky = (m) => isPhone() && (m.blob?.size || m.size || 0) > FULL_PHONE_MAX;
+
 export async function getAudioBuffer(id) {
   if (audioBuffers.has(id)) return audioBuffers.get(id);
   const m = media.get(id);
   if (!m || !m.blob) return null;
-  const p = mbAudioBuffer(m.blob).then((b) => b || decodeAudio(m.blob)).catch(() => null);
+  const p = mbAudioBuffer(m.blob).then((b) => {
+    if (b) return b;
+    if (fullDecodeRisky(m)) { console.warn('폰에서 큰 파일의 소리를 통째로 풀면 탭이 죽어서 건너뜀', m.name); return null; }
+    return decodeAudio(m.blob);
+  }).catch(() => null);
   audioBuffers.set(id, p);
   return p;
+}
+
+// ── 쓰는 구간만 풀기(내보내기·자막·미리듣기 예비 소리) ──
+// 20분 영상에서 30초만 쓰면 20분 치 소리(스테레오 약 460MB)를 다 풀지 않고, 쓰는 구간 앞뒤로 조금씩만 푼다.
+// 짧은 파일·대부분을 쓰는 경우·AudioDecoder가 없을 때는 예전처럼 통째로(getAudioBuffer).
+const PART_PAD = 0.5; // 구간 앞뒤 여유(초): 디코더가 처음 몇 ms 흔들리는 것·속도 보간이 쓰는 곳 밖에서 끝나게
+const PART_GAP = 1.0; // 이보다 가까운 구간은 하나로 합친다(같은 소리를 두 번 풀지 않게)
+const PART_MIN_DUR = 30; // 이보다 짧은 파일은 그냥 통째로(작아서 이득이 없다)
+const PART_MAX_USE = 0.8; // 파일의 80% 넘게 쓰면 통째로
+
+export function mergeRanges(list, dur, pad = PART_PAD, gap = PART_GAP) {
+  const r = [];
+  for (const x of list) {
+    const s = Math.max(0, x.s - pad), e = Math.min(dur, x.e + pad);
+    if (e > s) r.push({ s, e });
+  }
+  r.sort((a, b) => a.s - b.s);
+  const out = [];
+  for (const x of r) {
+    const last = out[out.length - 1];
+    if (last && x.s <= last.e + gap) last.e = Math.max(last.e, x.e);
+    else out.push({ s: x.s, e: x.e });
+  }
+  return out;
+}
+
+// 합친 구간마다 AudioBuffer 하나. 샘플 자리는 통째로 풀 때(mbAudioBuffer)와 똑같이 맞춘다
+async function mbAudioParts(blob, ranges) {
+  if (!HAS_AD() || typeof AudioBuffer === 'undefined') return null;
+  let input = null;
+  try {
+    const r = await mbInput(blob);
+    input = r.input;
+    const at = await input.getPrimaryAudioTrack();
+    if (!at || !(await at.canDecode())) return null;
+    const sr = await at.getSampleRate();
+    const ch = Math.max(1, Math.min(2, await at.getNumberOfChannels()));
+    const dur = await at.computeDuration();
+    if (!(sr > 0) || !(dur > 0)) return null;
+    const total = Math.max(1, Math.ceil(dur * sr));
+    const sink = new r.mb.AudioBufferSink(at);
+    const parts = [];
+    for (const g of mergeRanges(ranges, dur)) {
+      const s0 = Math.max(0, Math.floor(g.s * sr)), e0 = Math.min(total, Math.ceil(g.e * sr));
+      if (e0 <= s0) continue;
+      const len = e0 - s0;
+      const out = new AudioBuffer({ length: len, numberOfChannels: ch, sampleRate: sr });
+      for await (const { buffer, timestamp } of sink.buffers(s0 / sr, e0 / sr)) {
+        if (buffer.sampleRate !== sr) return null; // 풀린 소리 빠르기가 다르면(드묾) 통째로 방식으로
+        const o = Math.round(timestamp * sr) - s0;
+        for (let c = 0; c < ch; c++) {
+          let s = buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1));
+          let oo = o;
+          if (oo < 0) { s = s.subarray(-oo); oo = 0; }
+          if (oo >= len || !s.length) continue;
+          if (oo + s.length > len) s = s.subarray(0, len - oo);
+          out.copyToChannel(s, c, oo);
+        }
+      }
+      parts.push({ t0: s0 / sr, buf: out });
+    }
+    return parts;
+  } catch (e) {
+    console.warn('구간 소리 풀기 실패 → 통째로', e);
+    return null;
+  } finally {
+    try { input?.dispose(); } catch (e) { /* */ }
+  }
+}
+
+// reqs: [{ id, s, e }] 원본 시각(초) 구간. 돌려주는 값: Map id → { full: AudioBuffer } | { parts: [{t0, buf}] } | { skip: true } | null
+// 돌려받은 조각은 캐시하지 않는다(다 쓰면 버려진다). 이미 통째로 풀어 둔 소리가 있으면 그것을 쓴다.
+export async function loadAudioRanges(reqs) {
+  const by = new Map();
+  for (const q of reqs) {
+    if (!(q.e > q.s)) continue;
+    if (!by.has(q.id)) by.set(q.id, []);
+    by.get(q.id).push(q);
+  }
+  const out = new Map();
+  for (const [id, list] of by) {
+    const m = media.get(id);
+    if (!m || !m.blob) { out.set(id, null); continue; }
+    if (audioBuffers.has(id)) {
+      const b = await audioBuffers.get(id);
+      if (b) { out.set(id, { full: b }); continue; }
+    }
+    const dur = m.duration || 0;
+    if (HAS_AD() && dur >= PART_MIN_DUR) {
+      const used = mergeRanges(list, dur).reduce((a, g) => a + g.e - g.s, 0);
+      if (used < dur * PART_MAX_USE) {
+        const parts = await mbAudioParts(m.blob, list);
+        if (parts) { out.set(id, parts.length ? { parts } : null); continue; } // 빈 목록 = 쓰는 구간이 소리 끝 뒤(풀 것 없음)
+      }
+    }
+    const b = await getAudioBuffer(id);
+    out.set(id, b ? { full: b } : (fullDecodeRisky(m) ? { skip: true } : null));
+  }
+  return out;
+}
+
+// 원본 시각 off부터 쓰는 소리: { buf, off(그 buf 안 위치) }. 없으면 null
+export function pickAudio(a, off) {
+  if (!a) return null;
+  if (a.full) return { buf: a.full, off };
+  for (const p of a.parts || []) {
+    if (off >= p.t0 - 1e-6 && off < p.t0 + p.buf.duration) return { buf: p.buf, off: Math.max(0, off - p.t0) };
+  }
+  return null;
+}
+
+// 미리듣기 예비 소리(영상 요소가 안 열릴 때): 지금 위치부터 [s, e]만 풀고 최근 것 몇 개를 기억한다.
+// 같은 구간을 풀고 있는 중이면 그 결과를 같이 기다린다(다음 조각 미리 풀기와 겹쳐도 두 번 안 푼다)
+const winCache = []; // { id, t0, buf, full }
+const winPending = []; // { id, s, e, p }
+const WIN_MIN = 20; // 이만큼(초)만 앞으로 들어 있으면 이미 풀어 둔 조각을 쓴다
+function winCovers(w, s, e, md) {
+  if (w.full) return true;
+  const t1 = w.t0 + w.buf.duration;
+  return w.t0 <= s + 1e-6 && s < t1 && (t1 >= Math.min(e, s + WIN_MIN) - 0.01 || t1 >= md - 0.3);
+}
+const fromWin = (w, s) => ({ buf: w.buf, off: s - w.t0, end: w.full ? Infinity : w.t0 + w.buf.duration });
+export async function audioWindow(id, s, e) {
+  const m = media.get(id);
+  if (!m) return null;
+  const md = m.duration || Infinity;
+  for (const w of winCache) if (w.id === id && winCovers(w, s, e, md)) return fromWin(w, s);
+  let pend = winPending.find((q) => q.id === id && q.s <= s + 1e-6 && q.e >= Math.min(e, s + WIN_MIN) - 0.01);
+  if (!pend) {
+    pend = { id, s, e, p: null };
+    pend.p = (async () => {
+      const a = (await loadAudioRanges([{ id, s, e }])).get(id);
+      const pk = pickAudio(a, s);
+      if (!pk) return null;
+      const w = { id, t0: a.full ? 0 : s - pk.off, buf: pk.buf, full: !!a.full };
+      if (!w.full) { winCache.push(w); while (winCache.length > 3) winCache.shift(); }
+      return w;
+    })().catch(() => null).finally(() => { const i = winPending.indexOf(pend); if (i >= 0) winPending.splice(i, 1); });
+    winPending.push(pend);
+  }
+  const w = await pend.p;
+  if (!w || !(w.full || (w.t0 <= s + 1e-6 && s < w.t0 + w.buf.duration))) return null;
+  return fromWin(w, s);
 }
 
 export function thumbAt(m, srcT) {

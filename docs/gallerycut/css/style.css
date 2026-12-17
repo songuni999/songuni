@@ -670,3 +670,21 @@ body.m .crop-rect .ch::before { content: ""; position: absolute; inset: -12px; }
 .cap-btn .cap-sub { margin-left: auto; font-size: 11px; color: var(--fg2); }
 .cap-btn { flex-wrap: nowrap; gap: 8px; }
 body.m .cap-modal .chip-grid { max-height: 30vh; overflow-y: auto; }
+/* 숏폼 만들기 */
+.btn-short { display: flex; align-items: center; gap: 7px; padding: 9px 16px; border-radius: 10px; font-weight: 700; font-size: 15px; color: #071b1a; background: linear-gradient(135deg, #00d4c8, #5be37d); box-shadow: 0 4px 14px rgba(0, 212, 200, .28); white-space: nowrap; }
+.btn-short:hover { filter: brightness(1.08); }
+.btn-short.hidden { display: none; }
+.hl-btn { margin-top: 10px; flex-wrap: nowrap; gap: 8px; border-color: rgba(0,212,200,.55); }
+.hl-btn .import-plus { display: inline-flex; align-items: center; justify-content: center; background: var(--acc); color: #071b1a; }
+.hl-btn .hl-sub { margin-left: auto; font-size: 11px; color: var(--fg2); }
+.hl-modal { width: 520px; }
+.hl-seg .seg-btn { min-height: 40px; font-size: 14px; }
+.hl-est { margin-top: 10px; font-size: 13px; color: var(--fg); }
+.hl-style-wrap.hidden, .hl-shortnote.hidden, #hl-longwarn.hidden { display: none; }
+.hl-shortnote { margin-top: 8px; }
+#hl-undo { align-self: flex-start; }
+.m-tool.m-short { color: var(--acc); font-weight: 700; }
+body.m .hl-seg .seg-btn { min-height: 48px; font-size: 15px; }
+body.m .hl-modal .modal-foot .pbtn.big { min-height: 52px; }
+body.m .hl-modal .chip-grid { max-height: 22vh; overflow-y: auto; }
+@media (max-width: 1180px) { body:not(.m) .btn-short { padding: 8px 10px; font-size: 14px; } }

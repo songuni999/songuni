@@ -2,7 +2,7 @@
 import { store } from './store.js';
 import { h, toast, fmtBytes, stamp, download, FPS } from './util.js';
 import { icon } from './icons.js';
-import { media, getAudioBuffer, seekEl } from './media.js';
+import { media, loadAudioRanges, pickAudio, seekEl } from './media.js';
 import { canvasSize, projectDuration, videoClipsAt, srcTimeClamped, clipEnd, mediaDur, avClips } from './model.js';
 import { renderFrame, imageSource } from './render.js';
 import { ElementSync, fadeGain } from './player.js';
@@ -84,9 +84,12 @@ class DecodeProvider {
 function findIn(p, id) { for (const tr of p.tracks) for (const c of tr.clips) if (c.id === id) return c; return null; }
 
 // 소리 섞기(OfflineAudioContext)
+let skipWarnAt = 0; // 빠른 길 실패 → 실시간 녹화로 다시 섞을 때 같은 안내를 두 번 안 띄운다
+// 소리는 타임라인이 실제로 쓰는 구간만 푼다(긴 원본에서 짧게 잘라 쓸 때 메모리 폭발 방지). 속도·볼륨·페이드는 예전 그대로
 export async function mixAudio(p, dur, sr = 48000) {
   const len = Math.max(1, Math.ceil(dur * sr));
   const ctx = new OfflineAudioContext(2, len, sr);
+  const list = [];
   for (const tr of p.tracks) {
     if (tr.muted) continue;
     if (tr.kind === 'text') continue;
@@ -95,24 +98,34 @@ export async function mixAudio(p, dur, sr = 48000) {
       if (tr.hidden && c.type === 'video') continue;
       const m = media.get(c.mediaId);
       if (!m || !m.hasAudio) continue;
-      const buf = await getAudioBuffer(c.mediaId);
-      if (!buf) continue;
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.playbackRate.value = c.speed || 1;
-      const g = ctx.createGain();
-      const vol = c.volume ?? 1;
-      const a = c.start, b = clipEnd(c);
-      g.gain.setValueAtTime(c.fadeIn > 0 ? 0 : vol, a);
-      if (c.fadeIn > 0) g.gain.linearRampToValueAtTime(vol, a + c.fadeIn);
-      if (c.fadeOut > 0) { g.gain.setValueAtTime(vol, Math.max(a, b - c.fadeOut)); g.gain.linearRampToValueAtTime(0, b); }
-      src.connect(g); g.connect(ctx.destination);
-      const off = Math.max(0, c.in || 0);
-      const srcLen = Math.min(c.dur * (c.speed || 1), Math.max(0, buf.duration - off));
-      if (srcLen <= 0) continue;
-      src.start(a, off, srcLen);
+      list.push(c);
     }
   }
+  const srcIn = (c) => Math.max(0, c.in || 0);
+  const bufs = await loadAudioRanges(list.map((c) => ({ id: c.mediaId, s: srcIn(c), e: srcIn(c) + c.dur * (c.speed || 1) })));
+  let skipped = 0;
+  for (const c of list) {
+    const ab = bufs.get(c.mediaId);
+    if (ab && ab.skip) { skipped++; continue; }
+    const pk = pickAudio(ab, srcIn(c));
+    if (!pk) continue;
+    const buf = pk.buf;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = c.speed || 1;
+    const g = ctx.createGain();
+    const vol = c.volume ?? 1;
+    const a = c.start, b = clipEnd(c);
+    g.gain.setValueAtTime(c.fadeIn > 0 ? 0 : vol, a);
+    if (c.fadeIn > 0) g.gain.linearRampToValueAtTime(vol, a + c.fadeIn);
+    if (c.fadeOut > 0) { g.gain.setValueAtTime(vol, Math.max(a, b - c.fadeOut)); g.gain.linearRampToValueAtTime(0, b); }
+    src.connect(g); g.connect(ctx.destination);
+    const off = pk.off;
+    const srcLen = Math.min(c.dur * (c.speed || 1), Math.max(0, buf.duration - off));
+    if (srcLen <= 0) continue;
+    src.start(a, off, srcLen);
+  }
+  if (skipped && Date.now() - skipWarnAt > 15000) { skipWarnAt = Date.now(); toast('이 폰은 큰 영상의 소리를 나눠 풀 수 없어서 그 소리는 빼고 만들었어요. PC에서 내보내면 소리가 들어가요', { type: 'err', ms: 8000 }); }
   return await ctx.startRendering();
 }
 

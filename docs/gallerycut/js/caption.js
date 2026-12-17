@@ -3,7 +3,7 @@
 import { store } from './store.js';
 import { h, toast, cleanText, safeLocal, fmtBytes, MAX_TEXT } from './util.js';
 import { icon } from './icons.js';
-import { media, getAudioBuffer } from './media.js';
+import { media, loadAudioRanges, pickAudio } from './media.js';
 import { TEXT_PRESETS, presetStyle } from './effects.js';
 import { makeTextClip, avClips, clipEnd, canvasSize, shortScale, insertTrack, sortTrack, EPS } from './model.js';
 import { textLayout } from './render.js';
@@ -45,16 +45,22 @@ export async function prepareAudio(target) {
   const len = Math.ceil(dur * SR);
   const ctx = new OfflineAudioContext(1, len, SR);
   let used = 0;
+  // 대상 구간 [a, b]와 겹치는 부분만, 원본에서도 그 구간만 푼다(긴 영상 통째로 풀기 방지)
+  const parts = [];
   for (const c of target.clips) {
     const m = media.get(c.mediaId);
     if (!m || !m.hasAudio) continue;
-    const buf = await getAudioBuffer(c.mediaId);
-    if (!buf) continue;
     const speed = c.speed || 1;
-    // 대상 구간 [a, b]와 겹치는 부분만
     const t0 = Math.max(c.start, target.a), t1 = Math.min(clipEnd(c), target.a + dur);
     if (t1 - t0 <= EPS) continue;
     const off = Math.max(0, (c.in || 0) + (t0 - c.start) * speed);
+    parts.push({ c, speed, t0, t1, off });
+  }
+  const bufs = await loadAudioRanges(parts.map((q) => ({ id: q.c.mediaId, s: q.off, e: q.off + (q.t1 - q.t0) * q.speed })));
+  for (const { c, speed, t0, t1, off: srcOff } of parts) {
+    const pk = pickAudio(bufs.get(c.mediaId), srcOff);
+    if (!pk) continue;
+    const buf = pk.buf, off = pk.off;
     const srcLen = Math.min((t1 - t0) * speed, Math.max(0, buf.duration - off));
     if (srcLen <= 0) continue;
     const src = ctx.createBufferSource();
@@ -218,15 +224,8 @@ export function applyCaptionStyle(presetId) {
   return list.length;
 }
 
-// 자막 깔기: 실행취소 한 번으로 전부 지워지게 한 번에 commit 한다
-export function insertCaptions(caps, target, presetId = 'sub') {
-  const p = store.video;
-  store.commit(); // 지금 상태를 실행취소 지점으로 남긴다
-  const a = target.a, b = target.b;
-  // 같은 구간의 예전 자동 자막은 새 것으로 바꾼다
-  for (const tr of p.tracks) tr.clips = tr.clips.filter((c) => !(isCap(c) && c.start < b - EPS && clipEnd(c) > a + EPS));
-  let tr = p.tracks.find((t) => t.kind === 'text' && !t.locked && !t.clips.some((c) => c.start < b - EPS && clipEnd(c) > a + EPS));
-  if (!tr) tr = insertTrack(p, 'text');
+// 자막 목록 → 자막 텍스트 클립들(스타일·크기 맞춤까지). 타임라인에는 아직 안 넣는다
+export function makeCaptionClips(caps, presetId = 'sub', p = store.video) {
   const made = [];
   for (const x of caps) {
     const c = makeTextClip(presetId, x.start, p, x.text);
@@ -236,6 +235,19 @@ export function insertCaptions(caps, target, presetId = 'sub') {
     made.push(c);
   }
   fitSizes(made, p);
+  return made;
+}
+
+// 자막 깔기: 실행취소 한 번으로 전부 지워지게 한 번에 commit 한다
+export function insertCaptions(caps, target, presetId = 'sub') {
+  const p = store.video;
+  store.commit(); // 지금 상태를 실행취소 지점으로 남긴다
+  const a = target.a, b = target.b;
+  // 같은 구간의 예전 자동 자막은 새 것으로 바꾼다
+  for (const tr of p.tracks) tr.clips = tr.clips.filter((c) => !(isCap(c) && c.start < b - EPS && clipEnd(c) > a + EPS));
+  let tr = p.tracks.find((t) => t.kind === 'text' && !t.locked && !t.clips.some((c) => c.start < b - EPS && clipEnd(c) > a + EPS));
+  if (!tr) tr = insertTrack(p, 'text');
+  const made = makeCaptionClips(caps, presetId, p);
   tr.clips.push(...made);
   sortTrack(tr);
   store.select(null);
@@ -275,17 +287,19 @@ function estSec(modelKey, sec) {
  * 자막 만들기 한 번. onStage({stage:'prep'|'load'|'listen'|'done', frac, ...})
  * 반환: { ok, count, reason, ... }. cancel()로 멈춘다.
  */
-export function runCaption({ model = defaultModel(), device = C.device || 'wasm', style = 'sub', onStage = () => {}, target = null } = {}) {
+// prep: 미리 만든 16kHz 소리({audio, offset, dur})를 주면 소리 준비를 건너뛴다(숏폼 만들기가 고른 구간만 풀어 준다)
+// insert: false면 타임라인에 깔지 않고 자막 목록만 돌려준다. project: 자막 줄 길이를 정할 때 볼 프로젝트(기본 지금 영상)
+export function runCaption({ model = defaultModel(), device = C.device || 'wasm', style = 'sub', onStage = () => {}, target = null, prep: given = null, insert = true, project = null } = {}) {
   let cancelled = false, rejectFn = null;
   const job = {
     cancel() { cancelled = true; killWorker(); rejectFn?.(Object.assign(new Error('취소'), { cancelled: true })); },
   };
   job.promise = (async () => {
     const tg = target || captionTarget();
-    if (!tg.clips.length) return { ok: false, reason: 'nosound' };
+    if (!given && !tg.clips.length) return { ok: false, reason: 'nosound' };
     onStage({ stage: 'prep', frac: 0 });
     const t0 = performance.now();
-    const prep = await prepareAudio(tg);
+    const prep = given || await prepareAudio(tg);
     if (cancelled) throw Object.assign(new Error('취소'), { cancelled: true });
     if (!prep) return { ok: false, reason: 'nosound' };
     const rms = frameRms(prep.audio), thr = voiceThreshold(rms);
@@ -308,10 +322,11 @@ export function runCaption({ model = defaultModel(), device = C.device || 'wasm'
       w.postMessage({ type: 'run', audio, model, device }, [audio.buffer]);
     });
     if (isMob()) killWorker(); // 폰은 끝나면 메모리를 바로 돌려준다
-    const caps = buildCaptions(res.chunks, prep);
+    const caps = buildCaptions(res.chunks, prep, project || store.video);
     const ms = performance.now() - t0;
     safeLocal(speedKey(model), String((res.ms / 1000 / prep.dur).toFixed(3)));
     if (!caps.length) return { ok: false, reason: 'nospeech', text: res.text, chunks: res.chunks, ms };
+    if (!insert) return { ok: true, count: caps.length, text: res.text, chunks: res.chunks, captions: caps, ms, asrMs: res.ms, device: res.device, dur: prep.dur };
     const made = insertCaptions(caps, tg, style);
     onStage({ stage: 'done', count: made.length });
     return { ok: true, count: made.length, text: res.text, chunks: res.chunks, captions: caps, ms, asrMs: res.ms, device: res.device, dur: prep.dur };

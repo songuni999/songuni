@@ -19,6 +19,7 @@ export const store = {
   hist: { video: mkHist(), photo: mkHist() },
   clipboard: null,
   saveState: 'saved',
+  beforeCommit: [], // commit 직전에 프로젝트를 다듬는 함수들(예: 숏폼 자막이 구간을 따라가게)
 
   get p() { return this.mode === 'photo' ? this.photo : this.video; },
   on(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
@@ -42,6 +43,7 @@ export const store = {
   commit(msg, opt = {}) {
     const h = this.hist[this.mode];
     if (!this.p) return;
+    for (const fn of this.beforeCommit) { try { fn(this.p); } catch (e) { console.error(e); } }
     cleanupTracks(this.p);
     const s = JSON.stringify(this.p);
     if (s !== h.last) {

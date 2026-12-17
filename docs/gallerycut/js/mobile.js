@@ -11,6 +11,7 @@ import { openExportDialog } from './export.js';
 import { openTextEditor } from './preview.js';
 import * as act from './actions.js';
 import { openCaptionDialog } from './caption.js';
+import { openShortDialog } from './highlight.js';
 
 const coarse = window.matchMedia ? matchMedia('(pointer: coarse) and (hover: none)') : null;
 export const isMobile = () => document.body.classList.contains('m');
@@ -196,6 +197,7 @@ function renderTools() {
 
 function mainTools() {
   return [
+    T('short', '숏폼', () => { closeSheet(); openShortDialog(); }, 'm-short'),
     T('edit', '편집', withMain(() => {})),
     T('media', '미디어', () => openLeft('media')),
     T('music', '오디오', () => openLeft('audio')),

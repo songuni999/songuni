@@ -14,6 +14,7 @@ import { LAYOUTS, drawLayoutThumb, cellCount } from './collage.js';
 import { collageCellAtClient, flashCell } from './preview.js';
 import { openRecordDialog } from './screenrec.js';
 import { openCaptionDialog, captionClips, applyCaptionStyle } from './caption.js';
+import { openShortDialog } from './highlight.js';
 
 const TABS_VIDEO = [
   ['media', '미디어', 'media'], ['collage', '분할', 'layout'], ['audio', '오디오', 'music'], ['text', '텍스트', 'text'],
@@ -195,6 +196,10 @@ function mediaTab() {
   body.append(importBox('사진·영상·음악 가져오기', '누르거나 끌어다 놓기 · jpg png webp gif mp4 webm mov mp3 wav m4a', () => pickFiles()));
   if (canScreenRec()) body.append(h('button', { class: 'wide-btn rec-wide', id: 'btn-screenrec-media', onclick: () => openRecordDialog(), dataset: { tip: '화면 전체·창·탭을 녹화해 미디어에 넣어요', key: 'Ctrl+Shift+R' } }, icon('screen', 16), '화면 녹화'));
   collageBanner();
+  if (list.some((m) => m.kind === 'video')) {
+    body.append(h('button', { class: 'import-box small hl-btn', id: 'btn-short-media', onclick: () => openShortDialog(), dataset: { tip: '긴 영상에서 좋은 장면을 골라 15~60초 세로 숏폼 초안을 만들어요' } },
+      h('span', { class: 'import-plus' }, icon('short', 20)), h('span', { class: 'import-title' }, '숏폼 만들기'), h('span', { class: 'import-sub hl-sub' }, '긴 영상 → 9:16')));
+  }
   const vis = list.filter((m) => m.kind !== 'audio');
   const images = vis.filter((m) => m.kind === 'image');
   if (images.length >= 2) {

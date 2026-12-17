@@ -63,6 +63,7 @@ const P = {
   screen: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="12" cy="10" r="2.4" fill="currentColor"/>',
   layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M12 12h9"/>',
   swap: '<path d="M4 8h14l-3-3M20 16H6l3 3"/>',
+  short: '<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M12.8 7.5 10 12.4h3.4L11.2 16.5" />',
   logo: '<rect x="3" y="3" width="18" height="18" rx="4" fill="currentColor" opacity=".15"/><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M10 8.5v7l6-3.5z" fill="currentColor"/>',
 };
 export function iconSvg(name, size = 20) {

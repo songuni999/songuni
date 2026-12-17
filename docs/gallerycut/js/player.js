@@ -1,9 +1,10 @@
 // 미리보기 재생 엔진: 숨긴 <video>/<audio>를 재생하며 캔버스에 합성, 소리는 WebAudio
 import { store } from './store.js';
-import { media, thumbAt, getAudioBuffer, takeEl, giveEl, onUserGesture, FrameFeed, canFeed } from './media.js';
+import { media, thumbAt, audioWindow, takeEl, giveEl, onUserGesture, FrameFeed, canFeed } from './media.js';
 import { clipEnd, srcTime, mediaDur, canvasSize, mainSceneAt, findClip, avClips } from './model.js';
 import { renderFrame, imageSource } from './render.js';
 import { FPS } from './util.js';
+const FB_WIN = 60; // 예비 소리를 한 번에 푸는 길이(초, 타임라인 기준)
 
 export function fadeGain(c, t) {
   let g = c.volume ?? 1;
@@ -135,20 +136,25 @@ export class ElementSync {
   fbStart(e, c) {
     if (e.fb || e.fbLoading || !this.ac) return;
     e.fbLoading = true;
-    getAudioBuffer(c.mediaId).then((buf) => {
+    // 파일 전체가 아니라 지금 위치부터 클립 끝(최대 FB_WIN초)까지만 푼다. 다 쓰면 다음 조각을 다시 푼다
+    const speed = c.speed || 1;
+    const s0 = Math.max(0, srcTime(c, this.lastT));
+    const sEnd = Math.min((c.in || 0) + c.dur * speed, s0 + FB_WIN * speed + 2);
+    audioWindow(c.mediaId, s0, sEnd).then((w) => {
       e.fbLoading = false;
-      if (!buf || !this.playing || this.els.get(c.id) !== e || e.fb || !this.ac) return;
+      if (!w || !this.playing || this.els.get(c.id) !== e || e.fb || !this.ac) return;
       const t = this.lastT;
       if (t < c.start || t >= clipEnd(c)) return;
       if (e.live) return; // 그 사이 영상 요소가 살아났다
       const off = Math.max(0, srcTime(c, t));
-      if (off >= buf.duration) return;
+      const boff = w.off + (off - s0); // 받은 조각 안 위치
+      if (boff < 0 || boff >= w.buf.duration) return;
       const src = this.ac.createBufferSource();
-      src.buffer = buf; src.playbackRate.value = c.speed || 1;
+      src.buffer = w.buf; src.playbackRate.value = speed;
       const g = this.ac.createGain(); g.gain.value = 0;
       src.connect(g); g.connect(this.master);
-      src.start(0, off);
-      e.fb = { src, g, off, at: this.ac.currentTime, speed: c.speed || 1 };
+      src.start(0, boff);
+      e.fb = { src, g, off, at: this.ac.currentTime, speed, end: w.end };
     }).catch(() => { e.fbLoading = false; });
   }
   fbStop(e) {
@@ -219,7 +225,14 @@ export class ElementSync {
             if (e.fb) {
               const pos = this.fbPos(e.fb);
               const lim = this.follow ? 1.0 : 0.35; // 시계가 이 소리를 따라가므로 크게 어긋날 때만 다시
-              if (Math.abs(pos - want) > lim || e.fb.speed !== (c.speed || 1)) this.fbStop(e);
+              const srcEnd = (c.in || 0) + c.dur * (c.speed || 1);
+              if (Math.abs(pos - want) > lim || e.fb.speed !== (c.speed || 1) || (pos > e.fb.end - 0.05 && e.fb.end < srcEnd - 0.1)) this.fbStop(e); // 어긋남·풀어 둔 조각 끝(클립 끝 전)
+              else if (!e.fb.pre && e.fb.end < srcEnd - 0.1 && pos > e.fb.end - 4) {
+                // 조각이 곧 끝난다 → 다음 조각을 미리 풀어 둔다(끊김 줄이기)
+                e.fb.pre = true;
+                const s1 = Math.max(0, e.fb.end - 1.5);
+                audioWindow(c.mediaId, s1, Math.min(srcEnd, s1 + FB_WIN * (c.speed || 1) + 2)).catch(() => {});
+              }
             }
             if (!e.fb) this.fbStart(e, c);
             else { e.fb.g.gain.value = audible ? fadeGain(c, t) : 0; fbOn = true; }
